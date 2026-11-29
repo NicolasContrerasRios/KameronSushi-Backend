@@ -10,6 +10,60 @@ namespace KameronSushi.Infrastructure.Persistence;
 
 public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
 {
+    public async Task<CheckoutReservation> ReserveCheckoutAsync(
+        Guid clientOrderId, long userId, CancellationToken cancellationToken)
+    {
+        if (clientOrderId == Guid.Empty) throw new ArgumentException("Identificador de compra inválido.");
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var operationLock = connection.CreateCommand())
+        {
+            operationLock.Transaction = transaction;
+            operationLock.CommandText = "SELECT pg_advisory_xact_lock(hashtextextended(@id::text, 0));";
+            operationLock.Parameters.AddWithValue("id", clientOrderId);
+            await operationLock.ExecuteNonQueryAsync(cancellationToken);
+        }
+        var shiftId = await GetOpenShiftIdAsync(connection, transaction, cancellationToken)
+            ?? throw new ArgumentException("No hay un turno abierto para reservar el pedido.");
+        if (await GetCreatedOrderByClientIdAsync(connection, transaction, clientOrderId, cancellationToken) is not null)
+            throw new ArgumentException("Esta compra ya se guardó. Actualiza los pedidos antes de continuar.");
+        var existing = await ReadCheckoutReservationAsync(connection, transaction, clientOrderId, userId, shiftId, cancellationToken);
+        if (existing is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return existing;
+        }
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO reservas_pedido_caja(id_operacion_cliente, id_turno, numero_turno, id_usuario)
+            VALUES(@id, @shift, siguiente_numero_pedido_turno(@shift), @user)
+            RETURNING numero_turno;
+            """;
+        command.Parameters.AddWithValue("id", clientOrderId);
+        command.Parameters.AddWithValue("shift", shiftId);
+        command.Parameters.AddWithValue("user", userId);
+        var number = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
+        await transaction.CommitAsync(cancellationToken);
+        return new CheckoutReservation(clientOrderId, shiftId, number);
+    }
+
+    private static async Task<CheckoutReservation?> ReadCheckoutReservationAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, Guid operationId, long userId,
+        long shiftId, CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT id_turno, numero_turno, id_usuario FROM reservas_pedido_caja WHERE id_operacion_cliente = @id;";
+        command.Parameters.AddWithValue("id", operationId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken)) return null;
+        if (reader.GetInt64(2) != userId) throw new ArgumentException("La reserva pertenece a otro usuario.");
+        if (reader.GetInt64(0) != shiftId)
+            throw new ArgumentException("El turno de este pedido ya cerró. Inicia una nueva compra en el turno actual.");
+        return new CheckoutReservation(operationId, shiftId, reader.GetInt32(1));
+    }
+
     public async Task<IReadOnlyList<ComplementRecommendation>> GetComplementRecommendationsAsync(
         IReadOnlyList<long> productIds, IReadOnlyList<long> candidateIds, CancellationToken cancellationToken)
     {
@@ -572,6 +626,8 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
         if (rewardItems.Count > 0 && command.CustomerId is null) throw new ArgumentException("Selecciona un cliente para canjear puntos.");
         if (command.IsOfflineSale && command.ClientOrderId is null)
             throw new ArgumentException("Una venta offline debe incluir su identificador de operación.");
+        if (command.ClientOrderId == Guid.Empty)
+            throw new ArgumentException("El identificador de compra no puede estar vacío.");
         if (command.IsOfflineSale && rewardItems.Count > 0)
             throw new ArgumentException("Los canjes de puntos no se pueden registrar offline.");
         if (command.IsOfflineSale && purchaseItems.Any(item => item.UnitPrice is null or < 0 or > 10_000_000))
@@ -626,6 +682,9 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
 
         var shiftId = await GetOpenShiftIdAsync(connection, transaction, cancellationToken)
             ?? throw new ArgumentException("No hay un turno de caja abierto. Inicia el turno antes de crear pedidos.");
+
+        if (command.ClientOrderId is Guid reservedOperation)
+            await ReadCheckoutReservationAsync(connection, transaction, reservedOperation, userId, shiftId, cancellationToken);
 
         var validatedItems = new List<ValidatedItem>();
         foreach (var item in purchaseItems)
@@ -1027,7 +1086,7 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
             status = reader.GetString(0);
             customerId = reader.IsDBNull(1) ? null : reader.GetInt64(1);
         }
-        if (status is "listo" or "en_reparto" or "cancelado")
+        if (status is "listo" or "en_reparto" or "entregado" or "cancelado")
             throw new InvalidOperationException($"Un pedido en estado '{status}' no se puede cancelar.");
 
         await SetAuditContextAsync(connection, transaction, userId, "caja", normalizedReason, cancellationToken);
@@ -1486,7 +1545,7 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
         if (deliveryType is null) return false;
         if (!deliveryType.Equals("delivery", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Solo los pedidos delivery pueden marcarse en reparto.");
-        return await ChangeOrderStateAsync(orderId, "listo", "en_reparto", userId, "caja", cancellationToken);
+        return await ChangeOrderStateAsync(orderId, "listo", "entregado", userId, "caja", cancellationToken);
     }
 
     private async Task<bool> ChangeOrderStateAsync(

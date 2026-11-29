@@ -89,7 +89,7 @@ public sealed class PosController(IPosStore store, IPushNotificationService noti
     private static readonly HashSet<string> ValidStatuses =
     [
         "borrador", "pendiente_pago", "confirmado", "en_preparacion",
-        "listo", "en_reparto", "cancelado"
+        "listo", "en_reparto", "entregado", "cancelado"
     ];
 
     [HttpGet("catalog")]
@@ -103,6 +103,21 @@ public sealed class PosController(IPosStore store, IPushNotificationService noti
         if (string.IsNullOrWhiteSpace(phone)) return BadRequest();
         var customer = await store.GetCustomerLoyaltyByPhoneAsync(phone, cancellationToken);
         return customer is null ? NotFound() : Ok(customer);
+    }
+
+    [HttpPost("orders/reserve")]
+    public async Task<ActionResult<CheckoutReservation>> ReserveCheckout(
+        ReserveCheckout request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return Ok(await store.ReserveCheckoutAsync(request.ClientOrderId, GetUserId(), cancellationToken));
+        }
+        catch (ArgumentException exception)
+        {
+            return Problem(statusCode: StatusCodes.Status400BadRequest,
+                title: "No se pudo reservar el pedido", detail: exception.Message);
+        }
     }
 
     [HttpPost("orders")]

@@ -4,6 +4,7 @@ namespace KameronSushi.Application.Abstractions;
 
 public interface IPosStore
 {
+    Task<CheckoutReservation> ReserveCheckoutAsync(Guid clientOrderId, long userId, CancellationToken cancellationToken);
     Task<IReadOnlyList<CatalogProduct>> GetCatalogAsync(CancellationToken cancellationToken);
     Task<IReadOnlyList<ComplementRecommendation>> GetComplementRecommendationsAsync(
         IReadOnlyList<long> productIds, IReadOnlyList<long> candidateIds, CancellationToken cancellationToken);

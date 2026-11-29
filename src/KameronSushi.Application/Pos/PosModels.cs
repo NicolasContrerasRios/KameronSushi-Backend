@@ -2,6 +2,9 @@ namespace KameronSushi.Application.Pos;
 
 public sealed record ComplementRecommendation(long ProductId, string Reason);
 
+public sealed record ReserveCheckout(Guid ClientOrderId);
+public sealed record CheckoutReservation(Guid ClientOrderId, long ShiftId, int OrderNumber);
+
 public sealed record CatalogProduct(
     long Id,
     string Name,

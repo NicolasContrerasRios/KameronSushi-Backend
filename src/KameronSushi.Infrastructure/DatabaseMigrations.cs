@@ -699,6 +699,30 @@ public static class DatabaseMigrations
             await migrationCommand.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        if (!await IsAppliedAsync(connection, transaction, "026_delivery_dispatch_completion", cancellationToken))
+        {
+            await using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(
+                "KameronSushi.Infrastructure.Database.026_delivery_dispatch_completion.sql")
+                ?? throw new InvalidOperationException("No se encontró la migración de cierre de delivery.");
+            using var reader = new StreamReader(stream);
+            await using var migrationCommand = connection.CreateCommand();
+            migrationCommand.Transaction = transaction;
+            migrationCommand.CommandText = await reader.ReadToEndAsync(cancellationToken);
+            await migrationCommand.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        if (!await IsAppliedAsync(connection, transaction, "027_checkout_reservations", cancellationToken))
+        {
+            await using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(
+                "KameronSushi.Infrastructure.Database.027_checkout_reservations.sql")
+                ?? throw new InvalidOperationException("No se encontró la migración 027.");
+            using var reader = new StreamReader(stream);
+            await using var migrationCommand = connection.CreateCommand();
+            migrationCommand.Transaction = transaction;
+            migrationCommand.CommandText = await reader.ReadToEndAsync(cancellationToken);
+            await migrationCommand.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         await transaction.CommitAsync(cancellationToken);
     }
 
