@@ -20,7 +20,11 @@ public sealed class PostgresAuthStore(
     public async Task<UserSession?> LoginAsync(
         string email, string password, string? deviceName, CancellationToken cancellationToken)
     {
-        var normalizedEmail = NormalizeEmail(email);
+        // Se mantiene el campo JSON "email" para las cajas ya instaladas.
+        var identifier = email?.Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(identifier) || identifier.Length > 254 || identifier.Any(char.IsControl)) return null;
+        var isEmail = identifier.Contains('@');
+        if (!isEmail && identifier.Length > 150) return null;
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         long userId;
         string name;
@@ -30,8 +34,14 @@ public sealed class PostgresAuthStore(
 
         await using (var command = connection.CreateCommand())
         {
-            command.CommandText = "SELECT id_usuario,nombre,email,password_hash,estado FROM usuarios WHERE lower(email)=@email;";
-            command.Parameters.AddWithValue("email", normalizedEmail);
+            command.CommandText = """
+                SELECT id_usuario,nombre,email,password_hash,estado FROM usuarios
+                 WHERE CASE WHEN @is_email THEN lower(email)=@identifier
+                            ELSE lower(btrim(nombre))=@identifier END
+                 LIMIT 2;
+                """;
+            command.Parameters.AddWithValue("identifier", identifier);
+            command.Parameters.AddWithValue("is_email", isEmail);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken)) return null;
             userId = reader.GetInt64(0);
@@ -39,6 +49,8 @@ public sealed class PostgresAuthStore(
             storedEmail = reader.GetString(2);
             passwordHash = reader.GetString(3);
             status = reader.GetString(4);
+            // Nunca elegir arbitrariamente una cuenta entre nombres repetidos.
+            if (await reader.ReadAsync(cancellationToken)) return null;
         }
 
         if (status != "activo" || !passwordHasher.Verify(password, passwordHash)) return null;

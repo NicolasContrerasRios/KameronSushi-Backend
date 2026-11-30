@@ -22,7 +22,7 @@ public sealed class AuthController(IAuthStore authStore, IOptions<AuthOptions> o
     {
         var session = await authStore.LoginAsync(request.Email, request.Password, request.DeviceName, cancellationToken);
         return session is null
-            ? Problem(statusCode: StatusCodes.Status401Unauthorized, title: "Acceso rechazado", detail: "Correo o PIN incorrectos, o la cuenta no está activa.")
+            ? Problem(statusCode: StatusCodes.Status401Unauthorized, title: "Acceso rechazado", detail: "Usuario/correo o PIN incorrectos, o la cuenta no está activa.")
             : Ok(session);
     }
 
