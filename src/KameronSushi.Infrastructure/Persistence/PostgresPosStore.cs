@@ -133,6 +133,7 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
                   JOIN categorias c ON c.id_categoria = p.id_categoria
                   LEFT JOIN promociones_admin pa ON pa.id_producto = p.id_producto
                  WHERE p.activo = TRUE AND c.activa = TRUE
+                   AND NOT EXISTS(SELECT 1 FROM salsas sx WHERE sx.id_producto_extra=p.id_producto AND NOT sx.activa)
                  ORDER BY c.orden, p.orden, p.nombre_producto;
                 """;
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -197,13 +198,23 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
         var sauces = new List<CatalogSauce>();
         await using (var command = connection.CreateCommand())
         {
-            command.CommandText = "SELECT id_salsa, nombre, descripcion FROM salsas WHERE activa = TRUE ORDER BY nombre;";
+            command.CommandText = """
+                SELECT s.id_salsa,s.nombre,s.descripcion,
+                       CASE WHEN p.activo AND p.disponible AND p.precio>0 THEN p.id_producto END,
+                       COALESCE(CASE WHEN pa.activa AND pa.precio_oferta<p.precio
+                           AND (pa.vigente_desde IS NULL OR pa.vigente_desde<=NOW())
+                           AND (pa.vigente_hasta IS NULL OR pa.vigente_hasta>NOW())
+                           THEN pa.precio_oferta END,p.precio,0)
+                  FROM salsas s LEFT JOIN productos p ON p.id_producto=s.id_producto_extra
+                  LEFT JOIN promociones_admin pa ON pa.id_producto=p.id_producto
+                 WHERE s.activa AND s.incluida ORDER BY s.nombre;
+                """;
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
                 sauces.Add(new CatalogSauce(
                     reader.GetInt64(0), reader.GetString(1),
-                    reader.IsDBNull(2) ? null : reader.GetString(2)));
+                    reader.IsDBNull(2) ? null : reader.GetString(2),reader.IsDBNull(3)?null:reader.GetInt64(3),reader.GetDecimal(4)));
             }
         }
 
@@ -1807,9 +1818,10 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
               LEFT JOIN envolturas e
                 ON e.id_envoltura = pe.id_envoltura AND (@historical = TRUE OR e.activa = TRUE)
               LEFT JOIN salsas s
-                ON s.id_salsa = @sauce_id AND (@historical = TRUE OR s.activa = TRUE)
+                ON s.id_salsa = @sauce_id AND (@historical = TRUE OR (s.activa = TRUE AND s.incluida = TRUE))
              WHERE p.id_producto = @product_id
-               AND (@historical = TRUE OR (p.activo = TRUE AND p.disponible = TRUE));
+               AND (@historical = TRUE OR (p.activo = TRUE AND p.disponible = TRUE))
+               AND (@historical OR NOT EXISTS(SELECT 1 FROM salsas sx WHERE sx.id_producto_extra=p.id_producto AND NOT sx.activa));
             """;
         command.Parameters.AddWithValue("product_id", item.ProductId);
         command.Parameters.Add("option_id", NpgsqlDbType.Bigint).Value = (object?)item.OptionId ?? DBNull.Value;
@@ -1933,7 +1945,7 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
         foreach(var selection in sauces)
         {
             await using var command=connection.CreateCommand();command.Transaction=transaction;
-            command.CommandText="SELECT nombre FROM salsas WHERE id_salsa=@id AND (@historical=TRUE OR activa=TRUE);";
+            command.CommandText="SELECT nombre FROM salsas WHERE id_salsa=@id AND (@historical=TRUE OR (activa=TRUE AND incluida=TRUE));";
             command.Parameters.AddWithValue("id",selection.SauceId);command.Parameters.AddWithValue("historical",historical);
             var name=await command.ExecuteScalarAsync(cancellationToken) as string;
             if(name is null)throw new ArgumentException("Una de las salsas de la promoción ya no está disponible.");

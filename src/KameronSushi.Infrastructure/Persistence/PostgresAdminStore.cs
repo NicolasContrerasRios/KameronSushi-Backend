@@ -386,28 +386,60 @@ public sealed class PostgresAdminStore(NpgsqlDataSource dataSource) : IAdminStor
 
     public async Task<IReadOnlyList<AdminSauce>> GetSaucesAsync(CancellationToken cancellationToken)
     {
-        await using var command = dataSource.CreateCommand("SELECT id_salsa,nombre,descripcion,activa FROM salsas ORDER BY nombre;");
+        await using var command = dataSource.CreateCommand("SELECT s.id_salsa,s.nombre,s.descripcion,s.activa,COALESCE(p.precio,0),s.incluida FROM salsas s LEFT JOIN productos p ON p.id_producto=s.id_producto_extra ORDER BY s.nombre;");
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var result = new List<AdminSauce>();
-        while (await reader.ReadAsync(cancellationToken)) result.Add(new(reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetBoolean(3)));
+        while (await reader.ReadAsync(cancellationToken)) result.Add(new(reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetBoolean(3), reader.GetDecimal(4), reader.GetBoolean(5)));
         return result;
     }
 
     public async Task<AdminSauce> SaveSauceAsync(long? sauceId, SaveAdminSauce sauce, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(sauce.Name)) throw new ArgumentException("El nombre de la salsa es obligatorio.");
-        await using var command = dataSource.CreateCommand(sauceId is null ? """
-            INSERT INTO salsas (nombre,descripcion,activa) VALUES (@name,@description,@active) RETURNING id_salsa;
-            """ : """
-            UPDATE salsas SET nombre=@name,descripcion=@description,activa=@active WHERE id_salsa=@id RETURNING id_salsa;
-            """);
+        if (sauce.ExtraPrice is < 0 || (sauce.ExtraPrice is decimal extraPrice && extraPrice != decimal.Truncate(extraPrice)))
+            throw new ArgumentException("El precio extra debe ser un número entero de pesos, mayor o igual a cero.");
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sauceId is null
+            ? "INSERT INTO salsas(nombre,descripcion,activa,incluida) VALUES(@name,@description,@active,COALESCE(@included,TRUE)) RETURNING id_salsa;"
+            : "UPDATE salsas SET nombre=@name,descripcion=@description,activa=@active,incluida=COALESCE(@included,incluida) WHERE id_salsa=@id RETURNING id_salsa;";
         command.Parameters.AddWithValue("name", sauce.Name.Trim());
         command.Parameters.Add("description", NpgsqlTypes.NpgsqlDbType.Text).Value = string.IsNullOrWhiteSpace(sauce.Description) ? DBNull.Value : sauce.Description.Trim();
-        command.Parameters.AddWithValue("active", sauce.Active); if (sauceId is not null) command.Parameters.AddWithValue("id", sauceId.Value);
+        command.Parameters.AddWithValue("active", sauce.Active);
+        command.Parameters.Add("included", NpgsqlTypes.NpgsqlDbType.Boolean).Value = (object?)sauce.Included ?? DBNull.Value;
+        if (sauceId is not null) command.Parameters.AddWithValue("id", sauceId.Value);
         try
         {
             var id = Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken) ?? throw new ArgumentException("La salsa no existe."));
-            return new AdminSauce(id, sauce.Name.Trim(), sauce.Description?.Trim(), sauce.Active);
+            await using var extra = connection.CreateCommand();
+            extra.Transaction = transaction;
+            extra.CommandText = """
+                INSERT INTO productos(id_categoria,nombre_producto,descripcion,precio,disponible)
+                SELECT c.id_categoria,'Salsa extra · ' || s.nombre,s.descripcion,COALESCE(@price,0),@active AND COALESCE(@price,0)>0
+                  FROM salsas s CROSS JOIN categorias c
+                 WHERE s.id_salsa=@id AND s.id_producto_extra IS NULL AND c.nombre_categoria='Salsas extras';
+                UPDATE salsas s SET id_producto_extra=p.id_producto
+                  FROM productos p JOIN categorias c ON c.id_categoria=p.id_categoria
+                 WHERE s.id_salsa=@id AND s.id_producto_extra IS NULL
+                   AND c.nombre_categoria='Salsas extras' AND p.nombre_producto='Salsa extra · ' || s.nombre;
+                UPDATE productos p SET nombre_producto='Salsa extra · ' || s.nombre,descripcion=s.descripcion,
+                       precio=COALESCE(@price,p.precio),disponible=@active AND COALESCE(@price,p.precio)>0
+                  FROM salsas s WHERE s.id_salsa=@id AND p.id_producto=s.id_producto_extra;
+                SELECT p.precio,s.incluida FROM salsas s JOIN productos p ON p.id_producto=s.id_producto_extra WHERE s.id_salsa=@id;
+                """;
+            extra.Parameters.AddWithValue("id",id);
+            extra.Parameters.AddWithValue("active",sauce.Active);
+            extra.Parameters.Add("price", NpgsqlTypes.NpgsqlDbType.Numeric).Value = (object?)sauce.ExtraPrice ?? DBNull.Value;
+            decimal price; bool included;
+            await using (var reader = await extra.ExecuteReaderAsync(cancellationToken))
+            {
+                await reader.ReadAsync(cancellationToken);
+                price=reader.GetDecimal(0); included=reader.GetBoolean(1);
+            }
+            await transaction.CommitAsync(cancellationToken);
+            return new AdminSauce(id,sauce.Name.Trim(),sauce.Description?.Trim(),sauce.Active,price,included);
         }
         catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.UniqueViolation)
         { throw new ArgumentException("Ya existe una salsa con ese nombre."); }

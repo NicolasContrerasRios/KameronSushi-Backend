@@ -15,8 +15,8 @@ public sealed record SetAdminProductAvailability(bool? Available);
 
 public sealed record AdminWrapper(long Id, string Name, bool Active);
 public sealed record SaveAdminWrapper(string Name, bool Active = true);
-public sealed record AdminSauce(long Id, string Name, string? Description, bool Active);
-public sealed record SaveAdminSauce(string Name, string? Description, bool Active = true);
+public sealed record AdminSauce(long Id, string Name, string? Description, bool Active, decimal ExtraPrice = 0, bool Included = true);
+public sealed record SaveAdminSauce(string Name, string? Description, bool Active = true, decimal? ExtraPrice = null, bool? Included = null);
 public sealed record AdminProductWrapper(
     long ProductWrapperId, long WrapperId, string Name, decimal PriceAdjustment, bool IsDefault, bool Active);
 public sealed record SaveAdminProductWrapper(

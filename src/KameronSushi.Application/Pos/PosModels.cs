@@ -47,7 +47,7 @@ public sealed record CatalogWrapper(
     bool IsDefault,
     bool Available);
 
-public sealed record CatalogSauce(long SauceId, string Name, string? Description);
+public sealed record CatalogSauce(long SauceId, string Name, string? Description, long? ExtraProductId = null, decimal ExtraPrice = 0);
 
 public sealed record CreateLocalOrder(
     IReadOnlyList<CreateLocalOrderItem> Items,

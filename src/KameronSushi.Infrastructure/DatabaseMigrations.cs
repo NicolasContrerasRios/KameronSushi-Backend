@@ -723,6 +723,18 @@ public static class DatabaseMigrations
             await migrationCommand.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        if (!await IsAppliedAsync(connection, transaction, "028_extra_sauces", cancellationToken))
+        {
+            await using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(
+                "KameronSushi.Infrastructure.Database.028_extra_sauces.sql")
+                ?? throw new InvalidOperationException("No se encontró la migración 028.");
+            using var reader = new StreamReader(stream);
+            await using var migrationCommand = connection.CreateCommand();
+            migrationCommand.Transaction = transaction;
+            migrationCommand.CommandText = await reader.ReadToEndAsync(cancellationToken);
+            await migrationCommand.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         await transaction.CommitAsync(cancellationToken);
     }
 

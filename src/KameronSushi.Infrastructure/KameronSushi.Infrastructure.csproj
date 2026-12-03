@@ -10,6 +10,7 @@
   <ItemGroup>
     <EmbeddedResource Include="..\..\database\KameronSushi.sql" LogicalName="KameronSushi.Infrastructure.Database.KameronSushi.sql" />
     <EmbeddedResource Include="..\..\database\migrations\026_delivery_dispatch_completion.sql" LogicalName="KameronSushi.Infrastructure.Database.026_delivery_dispatch_completion.sql" />
+    <EmbeddedResource Include="..\..\database\migrations\028_extra_sauces.sql" LogicalName="KameronSushi.Infrastructure.Database.028_extra_sauces.sql" />
     <EmbeddedResource Include="..\..\database\migrations\027_checkout_reservations.sql" LogicalName="KameronSushi.Infrastructure.Database.027_checkout_reservations.sql" />
   </ItemGroup>
 
