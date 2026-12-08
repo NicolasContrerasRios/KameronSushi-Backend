@@ -40,7 +40,9 @@ public sealed class CustomerOrderingController(IPosStore store, ICustomerAppStor
     [HttpGet("orders")]
     public async Task<ActionResult<IReadOnlyList<CustomerOrderSummary>>> GetOrders(
         [FromQuery] int limit = 50,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        [FromQuery] int offset = 0,
+        [FromQuery] string scope = "all")
     {
         var authorization = Request.Headers.Authorization.ToString();
         var token = authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
@@ -53,7 +55,10 @@ public sealed class CustomerOrderingController(IPosStore store, ICustomerAppStor
         if (customer is null)
             return Unauthorized();
 
-        return Ok(await customerStore.GetOrdersAsync(customer.CustomerId, limit, cancellationToken));
+        if (offset < 0 || scope is not ("all" or "today" or "active" or "history"))
+            return BadRequest("Filtro de pedidos inválido.");
+        return Ok(await customerStore.GetOrdersAsync(customer.CustomerId, limit, cancellationToken,
+            offset, scope == "today", scope == "active", scope == "history"));
     }
 
     [EnableRateLimiting("customer-orders")]

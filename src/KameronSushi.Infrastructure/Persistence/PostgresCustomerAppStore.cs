@@ -369,7 +369,8 @@ public sealed class PostgresCustomerAppStore(
     }
 
     public async Task<IReadOnlyList<CustomerOrderSummary>> GetOrdersAsync(
-        long customerId, int limit, CancellationToken cancellationToken)
+        long customerId, int limit, CancellationToken cancellationToken,
+        int offset = 0, bool todayOnly = false, bool activeOnly = false, bool historyOnly = false)
     {
         limit = Math.Clamp(limit, 1, 100);
         await using var command = dataSource.CreateCommand("""
@@ -391,12 +392,19 @@ public sealed class PostgresCustomerAppStore(
               LEFT JOIN detalle_pedidos d ON d.id_pedido = p.id_pedido
              WHERE p.id_cliente = @customer
                AND p.estado <> 'borrador'
+               AND (NOT @today OR (p.creado_en AT TIME ZONE 'America/Santiago')::date = (NOW() AT TIME ZONE 'America/Santiago')::date)
+               AND (NOT @history OR (p.creado_en AT TIME ZONE 'America/Santiago')::date < (NOW() AT TIME ZONE 'America/Santiago')::date)
+               AND (NOT @active OR p.estado = 'en_preparacion')
              GROUP BY p.id_pedido
              ORDER BY p.creado_en DESC, p.id_pedido DESC
-             LIMIT @limit;
+             LIMIT @limit OFFSET @offset;
             """);
         command.Parameters.AddWithValue("customer", customerId);
         command.Parameters.AddWithValue("limit", limit);
+        command.Parameters.AddWithValue("offset", Math.Max(0, offset));
+        command.Parameters.AddWithValue("today", todayOnly);
+        command.Parameters.AddWithValue("active", activeOnly);
+        command.Parameters.AddWithValue("history", historyOnly);
 
         var orders = new List<CustomerOrderSummary>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
