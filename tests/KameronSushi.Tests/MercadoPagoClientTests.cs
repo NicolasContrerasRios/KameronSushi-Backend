@@ -133,6 +133,23 @@ public sealed class MercadoPagoClientTests
         Assert.Null(payment.ApprovedAt);
     }
 
+    [Fact]
+    public async Task CreateOrder_IncludesStructuredApiErrorDetails()
+    {
+        var handler = new RecordingHandler("""
+            {"error":"bad_request","message":"Invalid request","cause":[{"code":"invalid_path","description":"config.online.success_url is invalid"}]}
+            """, HttpStatusCode.BadRequest);
+        var client = CreateClient(CreateOptions(), handler);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => client.CreateOrderAsync(
+            new MercadoPagoOrderRequest(Guid.NewGuid(), 1, 6990, "Pedido de prueba"),
+            CancellationToken.None));
+
+        Assert.Contains("Invalid request", exception.Message);
+        Assert.Contains("invalid_path", exception.Message);
+        Assert.Contains("config.online.success_url is invalid", exception.Message);
+    }
+
     private static MercadoPagoOptions CreateOptions() => new()
     {
         AccessToken = "TEST-private-token",

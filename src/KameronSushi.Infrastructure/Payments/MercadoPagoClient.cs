@@ -183,10 +183,42 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
     private static void EnsureSuccess(HttpResponseMessage response, JsonDocument document, string operation)
     {
         if (response.IsSuccessStatusCode) return;
-        var detail = document.RootElement.TryGetProperty("message", out var message)
-            ? message.GetString()
+        var root = document.RootElement;
+        var details = new List<string>();
+        AddErrorText(root, "message", details);
+        AddErrorText(root, "error", details);
+        AddErrorItems(root, "cause", details);
+        AddErrorItems(root, "details", details);
+        AddErrorItems(root, "errors", details);
+        var detail = details.Count > 0
+            ? string.Join(" | ", details.Distinct(StringComparer.OrdinalIgnoreCase))
             : response.ReasonPhrase;
         throw new InvalidOperationException($"Mercado Pago rechazó la solicitud al {operation}: {detail}");
+    }
+
+    private static void AddErrorText(JsonElement root, string property, ICollection<string> target)
+    {
+        if (!root.TryGetProperty(property, out var value)) return;
+        var text = ValueAsString(value);
+        if (!string.IsNullOrWhiteSpace(text)) target.Add(text);
+    }
+
+    private static void AddErrorItems(JsonElement root, string property, ICollection<string> target)
+    {
+        if (!root.TryGetProperty(property, out var values) || values.ValueKind != JsonValueKind.Array) return;
+        foreach (var value in values.EnumerateArray())
+        {
+            if (value.ValueKind == JsonValueKind.String)
+            {
+                var text = value.GetString();
+                if (!string.IsNullOrWhiteSpace(text)) target.Add(text);
+                continue;
+            }
+            if (value.ValueKind != JsonValueKind.Object) continue;
+            AddErrorText(value, "code", target);
+            AddErrorText(value, "message", target);
+            AddErrorText(value, "description", target);
+        }
     }
 
     private static string RequiredString(JsonElement element, string property)
