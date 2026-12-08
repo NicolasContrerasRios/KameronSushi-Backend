@@ -137,7 +137,7 @@ public sealed class MercadoPagoClientTests
     public async Task CreateOrder_IncludesStructuredApiErrorDetails()
     {
         var handler = new RecordingHandler("""
-            {"error":"bad_request","message":"Invalid request","cause":[{"code":"invalid_path","description":"config.online.success_url is invalid"}]}
+            {"error":"bad_request","message":"Invalid request","cause":[{"code":"property_value","description":"Invalid value for property","data":"config.online.success_url"}]}
             """, HttpStatusCode.BadRequest);
         var client = CreateClient(CreateOptions(), handler);
 
@@ -146,8 +146,9 @@ public sealed class MercadoPagoClientTests
             CancellationToken.None));
 
         Assert.Contains("Invalid request", exception.Message);
-        Assert.Contains("invalid_path", exception.Message);
-        Assert.Contains("config.online.success_url is invalid", exception.Message);
+        Assert.Contains("property_value", exception.Message);
+        Assert.Contains("Invalid value for property", exception.Message);
+        Assert.Contains("config.online.success_url", exception.Message);
     }
 
     private static MercadoPagoOptions CreateOptions() => new()

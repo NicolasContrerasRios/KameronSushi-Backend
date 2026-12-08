@@ -218,6 +218,9 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
             AddErrorText(value, "code", target);
             AddErrorText(value, "message", target);
             AddErrorText(value, "description", target);
+            AddErrorText(value, "data", target);
+            AddErrorText(value, "path", target);
+            AddErrorText(value, "field", target);
         }
     }
 
