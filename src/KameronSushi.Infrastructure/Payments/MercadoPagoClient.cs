@@ -21,6 +21,8 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
         !string.IsNullOrWhiteSpace(options.WebhookSecret) &&
         !string.IsNullOrWhiteSpace(options.WebhookUrl);
 
+    public bool IsSandbox => options.UseSandbox;
+
     public async Task<MercadoPagoPreference> CreatePreferenceAsync(
         MercadoPagoPreferenceRequest request,
         CancellationToken cancellationToken)
@@ -28,6 +30,8 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
         EnsureConfigured();
         var operationId = request.OperationId.ToString("D");
         var returnBase = $"{options.ReturnScheme}://payment";
+        var externalReference = request.IsDemo ? $"demo:{operationId}" : operationId;
+        var returnSuffix = request.IsDemo ? $"?operation_id={operationId}&demo=1" : $"?operation_id={operationId}";
         var payload = new
         {
             items = new[]
@@ -41,13 +45,13 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
                     unit_price = request.Amount
                 }
             },
-            external_reference = operationId,
+            external_reference = externalReference,
             notification_url = options.WebhookUrl,
             back_urls = new
             {
-                success = $"{returnBase}/success?operation_id={operationId}",
-                pending = $"{returnBase}/pending?operation_id={operationId}",
-                failure = $"{returnBase}/failure?operation_id={operationId}"
+                success = $"{returnBase}/success{returnSuffix}",
+                pending = $"{returnBase}/pending{returnSuffix}",
+                failure = $"{returnBase}/failure{returnSuffix}"
             },
             auto_return = "approved"
         };

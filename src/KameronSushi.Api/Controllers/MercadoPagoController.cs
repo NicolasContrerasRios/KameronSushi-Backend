@@ -119,6 +119,57 @@ public sealed class MercadoPagoController(
 
 [ApiController]
 [AllowAnonymous]
+[Route("api/demo/payments/mercadopago")]
+public sealed class MercadoPagoDemoController(IMercadoPagoClient mercadoPago) : ControllerBase
+{
+    [EnableRateLimiting("customer-orders")]
+    [HttpPost("checkout")]
+    public async Task<ActionResult<MercadoPagoCheckout>> CreateCheckout(
+        DemoMercadoPagoCheckoutRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!mercadoPago.IsConfigured)
+            return Problem(statusCode: 503, title: "Pago de prueba no disponible", detail: "Mercado Pago todavía no está configurado en el servidor.");
+        if (!mercadoPago.IsSandbox)
+            return NotFound();
+        if (request.OperationId == Guid.Empty)
+            return BadRequest(new ProblemDetails { Status = 400, Title = "Operación inválida", Detail = "La operación de demostración es obligatoria." });
+        if (request.Amount is < 100 or > 200_000)
+            return BadRequest(new ProblemDetails { Status = 400, Title = "Monto inválido", Detail = "El total de demostración debe estar entre $100 y $200.000." });
+        if (request.DeliveryType is not ("retiro" or "delivery"))
+            return BadRequest(new ProblemDetails { Status = 400, Title = "Entrega inválida", Detail = "Selecciona retiro o delivery." });
+
+        try
+        {
+            var preference = await mercadoPago.CreatePreferenceAsync(
+                new MercadoPagoPreferenceRequest(
+                    request.OperationId,
+                    0,
+                    request.Amount,
+                    "Demostración Kameron Sushi",
+                    IsDemo: true),
+                cancellationToken);
+            return Created(
+                $"/api/demo/payments/mercadopago/{request.OperationId:D}",
+                new MercadoPagoCheckout(
+                    request.OperationId,
+                    0,
+                    0,
+                    request.Amount,
+                    request.DeliveryType,
+                    preference.PreferenceId,
+                    preference.CheckoutUrl,
+                    "pendiente"));
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Problem(statusCode: 502, title: "No se pudo iniciar Mercado Pago", detail: exception.Message);
+        }
+    }
+}
+
+[ApiController]
+[AllowAnonymous]
 [Route("api/webhooks/mercadopago")]
 public sealed class MercadoPagoWebhookController(
     IPosStore store,
@@ -144,6 +195,11 @@ public sealed class MercadoPagoWebhookController(
         try
         {
             var payment = await mercadoPago.GetPaymentAsync(dataId, cancellationToken);
+            if (payment.ExternalReference.StartsWith("demo:", StringComparison.OrdinalIgnoreCase))
+            {
+                logger.LogInformation("Pago de demostración {PaymentId} recibido con estado {Status}.", payment.PaymentId, payment.Status);
+                return Ok();
+            }
             await store.ProcessMercadoPagoPaymentAsync(
                 new ProcessMercadoPagoPayment(eventId, action ?? type, payment),
                 cancellationToken);

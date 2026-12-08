@@ -62,6 +62,29 @@ public sealed class MercadoPagoClientTests
         Assert.Contains(operationId.ToString("D"), handler.Body!);
     }
 
+    [Fact]
+    public async Task CreateDemoPreference_MarksReferenceAndReturnUrlsAsDemo()
+    {
+        var handler = new RecordingHandler("""
+            {"id":"pref-demo","sandbox_init_point":"https://sandbox.mercadopago.cl/demo"}
+            """);
+        var client = CreateClient(new MercadoPagoOptions
+        {
+            AccessToken = "TEST-private-token",
+            WebhookSecret = "secret",
+            WebhookUrl = "https://example.test/api/webhooks/mercadopago",
+            UseSandbox = true
+        }, handler);
+        var operationId = Guid.Parse("9f273dbe-9cf1-4e9e-9f25-f260f965bdf5");
+
+        await client.CreatePreferenceAsync(
+            new MercadoPagoPreferenceRequest(operationId, 0, 6990, "Demostración", IsDemo: true),
+            CancellationToken.None);
+
+        Assert.Contains($"demo:{operationId:D}", handler.Body!);
+        Assert.Contains("demo=1", handler.Body!);
+    }
+
     private static MercadoPagoClient CreateClient(MercadoPagoOptions options, HttpMessageHandler? handler = null)
     {
         var httpClient = handler is null ? new HttpClient() : new HttpClient(handler);

@@ -4,7 +4,13 @@ public sealed record MercadoPagoPreferenceRequest(
     Guid OperationId,
     int OrderNumber,
     decimal Amount,
-    string Description);
+    string Description,
+    bool IsDemo = false);
+
+public sealed record DemoMercadoPagoCheckoutRequest(
+    Guid OperationId,
+    int Amount,
+    string DeliveryType);
 
 public sealed record MercadoPagoPreference(
     string PreferenceId,
