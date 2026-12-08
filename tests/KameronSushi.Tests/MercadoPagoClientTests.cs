@@ -26,7 +26,8 @@ public sealed class MercadoPagoClientTests
         {
             AccessToken = "TEST-token",
             WebhookSecret = secret,
-            WebhookUrl = "https://example.test/api/webhooks/mercadopago"
+            WebhookUrl = "https://example.test/api/webhooks/mercadopago",
+            PublicBaseUrl = "https://backend.example.test"
         });
 
         Assert.True(client.ValidateWebhookSignature($"ts={timestamp},v1={hash}", requestId, dataId));
@@ -59,6 +60,8 @@ public sealed class MercadoPagoClientTests
         Assert.Contains("\"processing_mode\":\"manual\"", handler.Body!);
         Assert.Contains("\"total_amount\":\"15990\"", handler.Body!);
         Assert.Contains("\"config\":{\"online\":", handler.Body!);
+        Assert.Contains("https://backend.example.test/api/payments/mercadopago/return/success", handler.Body!);
+        Assert.DoesNotContain("kameronsushi://", handler.Body!);
         Assert.DoesNotContain("notification_url", handler.Body!);
     }
 
@@ -156,6 +159,7 @@ public sealed class MercadoPagoClientTests
         AccessToken = "TEST-private-token",
         WebhookSecret = "secret",
         WebhookUrl = "https://example.test/api/webhooks/mercadopago",
+        PublicBaseUrl = "https://backend.example.test",
         UseSandbox = true
     };
 

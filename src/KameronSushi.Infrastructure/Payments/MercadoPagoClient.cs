@@ -19,7 +19,9 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
     public bool IsConfigured =>
         !string.IsNullOrWhiteSpace(options.AccessToken) &&
         !string.IsNullOrWhiteSpace(options.WebhookSecret) &&
-        !string.IsNullOrWhiteSpace(options.WebhookUrl);
+        !string.IsNullOrWhiteSpace(options.WebhookUrl) &&
+        Uri.TryCreate(options.PublicBaseUrl, UriKind.Absolute, out var publicBaseUri) &&
+        publicBaseUri.Scheme == Uri.UriSchemeHttps;
 
     public bool IsSandbox => options.UseSandbox;
 
@@ -29,7 +31,7 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
     {
         EnsureConfigured();
         var operationId = request.OperationId.ToString("D");
-        var returnBase = $"{options.ReturnScheme}://payment";
+        var returnBase = $"{options.PublicBaseUrl.TrimEnd('/')}/api/payments/mercadopago/return";
         var externalReference = request.IsDemo ? $"demo:{operationId}" : operationId;
         var returnSuffix = request.IsDemo ? $"?operation_id={operationId}&demo=1" : $"?operation_id={operationId}";
         var amount = request.Amount.ToString("0.##", CultureInfo.InvariantCulture);

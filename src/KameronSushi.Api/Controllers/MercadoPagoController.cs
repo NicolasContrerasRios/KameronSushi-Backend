@@ -2,11 +2,40 @@ using System.Text.Json;
 using KameronSushi.Application.Abstractions;
 using KameronSushi.Application.Payments;
 using KameronSushi.Application.Pos;
+using KameronSushi.Infrastructure.Configuration;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Options;
 
 namespace KameronSushi.Api.Controllers;
+
+[ApiController]
+[AllowAnonymous]
+[Route("api/payments/mercadopago/return")]
+public sealed class MercadoPagoReturnController(IOptions<MercadoPagoOptions> optionsAccessor) : ControllerBase
+{
+    [HttpGet("{result}")]
+    public IActionResult ReturnToApp(
+        string result,
+        [FromQuery(Name = "operation_id")] Guid operationId,
+        [FromQuery] bool demo = false)
+    {
+        if (operationId == Guid.Empty) return BadRequest();
+        var normalizedResult = result.ToLowerInvariant() switch
+        {
+            "success" => "success",
+            "pending" => "pending",
+            "failure" => "failure",
+            _ => null
+        };
+        if (normalizedResult is null) return NotFound();
+
+        var options = optionsAccessor.Value;
+        var demoSuffix = demo ? "&demo=1" : string.Empty;
+        return Redirect($"{options.ReturnScheme}://payment/{normalizedResult}?operation_id={operationId:D}{demoSuffix}");
+    }
+}
 
 [ApiController]
 [AllowAnonymous]
