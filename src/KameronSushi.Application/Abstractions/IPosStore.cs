@@ -1,4 +1,5 @@
 using KameronSushi.Application.Pos;
+using KameronSushi.Application.Payments;
 
 namespace KameronSushi.Application.Abstractions;
 
@@ -9,6 +10,9 @@ public interface IPosStore
     Task<IReadOnlyList<ComplementRecommendation>> GetComplementRecommendationsAsync(
         IReadOnlyList<long> productIds, IReadOnlyList<long> candidateIds, CancellationToken cancellationToken);
     Task<CreatedOrder> CreateCustomerOrderAsync(CreateCustomerOrder command, long? authenticatedCustomerId, CancellationToken cancellationToken);
+    Task<MercadoPagoCheckout?> GetMercadoPagoCheckoutAsync(Guid operationId, long customerId, CancellationToken cancellationToken);
+    Task<MercadoPagoCheckout> SaveMercadoPagoCheckoutAsync(SaveMercadoPagoCheckout checkout, long customerId, CancellationToken cancellationToken);
+    Task ProcessMercadoPagoPaymentAsync(ProcessMercadoPagoPayment payment, CancellationToken cancellationToken);
     Task<CustomerLoyalty?> GetCustomerLoyaltyByPhoneAsync(string phone, CancellationToken cancellationToken);
     Task<CreatedOrder> CreateLocalOrderAsync(CreateLocalOrder command, long userId, CancellationToken cancellationToken);
     Task<IReadOnlyList<PosOrderSummary>> GetOrdersAsync(

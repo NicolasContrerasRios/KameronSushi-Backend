@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using KameronSushi.Application.Abstractions;
 using KameronSushi.Application.Pos;
+using KameronSushi.Application.Payments;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -347,7 +348,11 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
             "delivery" => "delivery",
             _ => throw new ArgumentException("El tipo de entrega debe ser retiro o delivery.")
         };
-        var paymentMethod = NormalizePaymentMethod(command.PaymentMethod ?? string.Empty);
+        var isMercadoPago = string.Equals(command.PaymentMethod?.Trim(), "mercadopago", StringComparison.OrdinalIgnoreCase);
+        if (isMercadoPago && rewardItems.Count > 0)
+            throw new ArgumentException("Los canjes de puntos todavía no están disponibles con pago en línea.");
+        var paymentMethod = isMercadoPago ? "tarjeta" : NormalizePaymentMethod(command.PaymentMethod ?? string.Empty);
+        var initialOrderStatus = isMercadoPago ? "pendiente_pago" : "en_preparacion";
         var customerName = RequiredCustomerText(command.Customer?.Name, "nombre", 150);
         var customerPhone = RequiredCustomerText(command.Customer?.Phone, "teléfono", 20);
 
@@ -424,13 +429,14 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
                     (id_cliente, id_turno, estado, subtotal, descuento, tipo_entrega,
                      canal_origen, costo_envio, id_operacion_cliente, observaciones, telefono_contacto, es_prueba)
                 VALUES
-                    (@customer_id, @shift_id, 'en_preparacion', @subtotal, 0, @delivery_type,
+                    (@customer_id, @shift_id, @initial_status, @subtotal, 0, @delivery_type,
                      'web', @shipping_cost, @client_order_id, 'Pedido creado desde la aplicación Android', @contact_phone,
                      (SELECT es_prueba FROM turnos WHERE id_turno = @shift_id))
                 RETURNING id_pedido, numero_turno, creado_en;
                 """;
             orderCommand.Parameters.AddWithValue("customer_id", customerId);
             orderCommand.Parameters.AddWithValue("shift_id", shiftId);
+            orderCommand.Parameters.AddWithValue("initial_status", initialOrderStatus);
             orderCommand.Parameters.AddWithValue("subtotal", subtotal);
             orderCommand.Parameters.AddWithValue("shipping_cost", shippingCost);
             orderCommand.Parameters.AddWithValue("delivery_type", deliveryType);
@@ -528,11 +534,12 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
             paymentCommand.Transaction = transaction;
             paymentCommand.CommandText = """
                 INSERT INTO pagos (id_pedido, monto, metodo, estado, proveedor, moneda)
-                VALUES (@order_id, @amount, @method, 'pendiente', 'manual', 'CLP');
+                VALUES (@order_id, @amount, @method, 'pendiente', @provider, 'CLP');
                 """;
             paymentCommand.Parameters.AddWithValue("order_id", orderId);
             paymentCommand.Parameters.AddWithValue("amount", total);
             paymentCommand.Parameters.AddWithValue("method", paymentMethod);
+            paymentCommand.Parameters.AddWithValue("provider", isMercadoPago ? "mercadopago" : "manual");
             await paymentCommand.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -554,6 +561,300 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
 
         await transaction.CommitAsync(cancellationToken);
         return new CreatedOrder(orderId, total, 0, 0, createdAt, remainingPoints, orderNumber);
+    }
+
+    public async Task<MercadoPagoCheckout?> GetMercadoPagoCheckoutAsync(
+        Guid operationId,
+        long customerId,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT p.id_pedido,p.numero_turno,
+                   (p.subtotal-p.descuento+p.costo_envio) AS total,p.tipo_entrega,
+                   c.id_preferencia,c.url_pago,
+                   CASE
+                     WHEN EXISTS(SELECT 1 FROM pagos pg WHERE pg.id_pedido=p.id_pedido AND pg.proveedor='mercadopago' AND pg.estado='aprobado') THEN 'aprobado'
+                     WHEN EXISTS(SELECT 1 FROM pagos pg WHERE pg.id_pedido=p.id_pedido AND pg.proveedor='mercadopago' AND pg.estado='reembolsado') THEN 'reembolsado'
+                     WHEN EXISTS(SELECT 1 FROM pagos pg WHERE pg.id_pedido=p.id_pedido AND pg.proveedor='mercadopago' AND pg.estado='pendiente') THEN 'pendiente'
+                     WHEN EXISTS(SELECT 1 FROM pagos pg WHERE pg.id_pedido=p.id_pedido AND pg.proveedor='mercadopago' AND pg.estado='rechazado') THEN 'rechazado'
+                     WHEN EXISTS(SELECT 1 FROM pagos pg WHERE pg.id_pedido=p.id_pedido AND pg.proveedor='mercadopago' AND pg.estado='cancelado') THEN 'cancelado'
+                     WHEN p.estado='cancelado' THEN 'cancelado'
+                     ELSE 'pendiente'
+                   END AS estado
+              FROM pedidos p
+              JOIN checkouts c ON c.id_pedido=p.id_pedido
+             WHERE p.id_operacion_cliente=@operation_id AND p.id_cliente=@customer_id
+             LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("operation_id", operationId);
+        command.Parameters.AddWithValue("customer_id", customerId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken)) return null;
+        return new MercadoPagoCheckout(
+            operationId,
+            reader.GetInt64(0),
+            reader.GetInt32(1),
+            reader.GetDecimal(2),
+            reader.GetString(3),
+            reader.GetString(4),
+            reader.GetString(5),
+            reader.GetString(6));
+    }
+
+    public async Task<MercadoPagoCheckout> SaveMercadoPagoCheckoutAsync(
+        SaveMercadoPagoCheckout checkout,
+        long customerId,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var operationLock = connection.CreateCommand())
+        {
+            operationLock.Transaction = transaction;
+            operationLock.CommandText = "SELECT pg_advisory_xact_lock(hashtextextended(@id::text,0));";
+            operationLock.Parameters.AddWithValue("id", checkout.OperationId);
+            await operationLock.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        int orderNumber;
+        decimal amount;
+        string deliveryType;
+        await using (var order = connection.CreateCommand())
+        {
+            order.Transaction = transaction;
+            order.CommandText = """
+                SELECT numero_turno,(subtotal-descuento+costo_envio),tipo_entrega
+                  FROM pedidos
+                 WHERE id_pedido=@order_id AND id_operacion_cliente=@operation_id
+                   AND id_cliente=@customer_id AND estado='pendiente_pago'
+                 FOR UPDATE;
+                """;
+            order.Parameters.AddWithValue("order_id", checkout.OrderId);
+            order.Parameters.AddWithValue("operation_id", checkout.OperationId);
+            order.Parameters.AddWithValue("customer_id", customerId);
+            await using var reader = await order.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+                throw new InvalidOperationException("El intento de pago no pertenece al cliente o ya no está pendiente.");
+            orderNumber = reader.GetInt32(0);
+            amount = reader.GetDecimal(1);
+            deliveryType = reader.GetString(2);
+        }
+        if (amount != checkout.Amount)
+            throw new InvalidOperationException("El monto de la preferencia no coincide con el pedido.");
+
+        await using (var command = connection.CreateCommand())
+        {
+            command.Transaction = transaction;
+            command.CommandText = """
+                INSERT INTO checkouts(id_pedido,id_preferencia,referencia_comercio,url_pago,monto,moneda)
+                VALUES(@order_id,@preference_id,@reference,@url,@amount,'CLP')
+                ON CONFLICT (referencia_comercio) DO UPDATE
+                    SET id_preferencia=EXCLUDED.id_preferencia,url_pago=EXCLUDED.url_pago
+                WHERE checkouts.id_pedido=EXCLUDED.id_pedido AND checkouts.monto=EXCLUDED.monto;
+                """;
+            command.Parameters.AddWithValue("order_id", checkout.OrderId);
+            command.Parameters.AddWithValue("preference_id", checkout.PreferenceId);
+            command.Parameters.AddWithValue("reference", checkout.OperationId.ToString("D"));
+            command.Parameters.AddWithValue("url", checkout.CheckoutUrl);
+            command.Parameters.AddWithValue("amount", amount);
+            if (await command.ExecuteNonQueryAsync(cancellationToken) == 0)
+                throw new InvalidOperationException("Ya existe otra preferencia para esta operación.");
+        }
+        await transaction.CommitAsync(cancellationToken);
+        return new MercadoPagoCheckout(
+            checkout.OperationId, checkout.OrderId, orderNumber, amount, deliveryType,
+            checkout.PreferenceId, checkout.CheckoutUrl, "pendiente");
+    }
+
+    public async Task ProcessMercadoPagoPaymentAsync(
+        ProcessMercadoPagoPayment notification,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        long eventId;
+        await using (var eventCommand = connection.CreateCommand())
+        {
+            eventCommand.Transaction = transaction;
+            eventCommand.CommandText = """
+                INSERT INTO eventos_pagos(proveedor,id_evento_proveedor,tipo,id_recurso_proveedor)
+                VALUES('mercadopago',@event_id,@type,@resource_id)
+                ON CONFLICT (proveedor,id_evento_proveedor) DO NOTHING
+                RETURNING id_evento;
+                """;
+            eventCommand.Parameters.AddWithValue("event_id", notification.EventId);
+            eventCommand.Parameters.AddWithValue("type", notification.EventType);
+            eventCommand.Parameters.AddWithValue("resource_id", notification.Payment.PaymentId);
+            var inserted = await eventCommand.ExecuteScalarAsync(cancellationToken);
+            if (inserted is null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+                return;
+            }
+            eventId = Convert.ToInt64(inserted);
+        }
+
+        if (!Guid.TryParse(notification.Payment.ExternalReference, out var operationId))
+        {
+            await MarkPaymentEventErrorAsync(connection, transaction, eventId, "Referencia externa inválida.", cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
+
+        long orderId;
+        long checkoutId;
+        decimal expectedAmount;
+        await using (var checkoutCommand = connection.CreateCommand())
+        {
+            checkoutCommand.Transaction = transaction;
+            checkoutCommand.CommandText = """
+                SELECT c.id_checkout,c.id_pedido,c.monto
+                  FROM checkouts c
+                  JOIN pedidos p ON p.id_pedido=c.id_pedido
+                 WHERE c.referencia_comercio=@reference AND p.id_operacion_cliente=@operation_id
+                 FOR UPDATE OF c,p;
+                """;
+            checkoutCommand.Parameters.AddWithValue("reference", operationId.ToString("D"));
+            checkoutCommand.Parameters.AddWithValue("operation_id", operationId);
+            await using var reader = await checkoutCommand.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                await reader.DisposeAsync();
+                await MarkPaymentEventErrorAsync(connection, transaction, eventId, "Checkout no encontrado.", cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return;
+            }
+            checkoutId = reader.GetInt64(0);
+            orderId = reader.GetInt64(1);
+            expectedAmount = reader.GetDecimal(2);
+        }
+
+        if (notification.Payment.Amount != expectedAmount ||
+            !string.Equals(notification.Payment.Currency, "CLP", StringComparison.OrdinalIgnoreCase))
+        {
+            await MarkPaymentEventErrorAsync(connection, transaction, eventId, "Monto o moneda no coincide con el checkout.", cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
+
+        var normalizedStatus = notification.Payment.Status.ToLowerInvariant() switch
+        {
+            "approved" => "aprobado",
+            "rejected" => "rechazado",
+            "cancelled" => "cancelado",
+            "refunded" or "charged_back" => "reembolsado",
+            _ => "pendiente"
+        };
+        long? paymentId = null;
+        await using (var existingPayment = connection.CreateCommand())
+        {
+            existingPayment.Transaction = transaction;
+            existingPayment.CommandText = """
+                SELECT id_pago FROM pagos
+                 WHERE proveedor='mercadopago' AND id_pago_proveedor=@provider_payment_id
+                UNION ALL
+                SELECT id_pago FROM pagos
+                 WHERE id_pedido=@order_id AND proveedor='mercadopago'
+                   AND id_pago_proveedor IS NULL AND estado='pendiente'
+                 LIMIT 1;
+                """;
+            existingPayment.Parameters.AddWithValue("provider_payment_id", notification.Payment.PaymentId);
+            existingPayment.Parameters.AddWithValue("order_id", orderId);
+            var value = await existingPayment.ExecuteScalarAsync(cancellationToken);
+            if (value is not null) paymentId = Convert.ToInt64(value);
+        }
+
+        if (paymentId is null)
+        {
+            await using var insertPayment = connection.CreateCommand();
+            insertPayment.Transaction = transaction;
+            insertPayment.CommandText = """
+                INSERT INTO pagos(id_pedido,id_checkout,monto,metodo,estado,id_pago_proveedor,proveedor,moneda,estado_proveedor,detalle_estado,pagado_en)
+                VALUES(@order_id,@checkout_id,@amount,'tarjeta',@status,@provider_id,'mercadopago','CLP',@provider_status,@detail,@paid_at)
+                RETURNING id_pago;
+                """;
+            AddMercadoPagoPaymentParameters(insertPayment, notification.Payment, orderId, checkoutId, normalizedStatus);
+            paymentId = Convert.ToInt64(await insertPayment.ExecuteScalarAsync(cancellationToken));
+        }
+        else
+        {
+            await using var updatePayment = connection.CreateCommand();
+            updatePayment.Transaction = transaction;
+            updatePayment.CommandText = """
+                UPDATE pagos
+                   SET id_checkout=@checkout_id,id_pago_proveedor=@provider_id,estado=@status,
+                       estado_proveedor=@provider_status,detalle_estado=@detail,pagado_en=@paid_at,actualizado_en=NOW()
+                 WHERE id_pago=@payment_id;
+                """;
+            AddMercadoPagoPaymentParameters(updatePayment, notification.Payment, orderId, checkoutId, normalizedStatus);
+            updatePayment.Parameters.AddWithValue("payment_id", paymentId.Value);
+            await updatePayment.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        if (normalizedStatus == "aprobado")
+        {
+            await SetAuditContextAsync(connection, transaction, null, "mercadopago", "Pago aprobado por Mercado Pago", cancellationToken);
+            await using var approveOrder = connection.CreateCommand();
+            approveOrder.Transaction = transaction;
+            approveOrder.CommandText = "UPDATE pedidos SET estado='en_preparacion' WHERE id_pedido=@order_id AND estado='pendiente_pago';";
+            approveOrder.Parameters.AddWithValue("order_id", orderId);
+            await approveOrder.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using (var completeEvent = connection.CreateCommand())
+        {
+            completeEvent.Transaction = transaction;
+            completeEvent.CommandText = """
+                UPDATE eventos_pagos SET id_pago=@payment_id,estado_procesamiento='procesado',
+                       intentos=intentos+1,procesado_en=NOW(),ultimo_error=NULL
+                 WHERE id_evento=@event_id;
+                """;
+            completeEvent.Parameters.AddWithValue("payment_id", paymentId.Value);
+            completeEvent.Parameters.AddWithValue("event_id", eventId);
+            await completeEvent.ExecuteNonQueryAsync(cancellationToken);
+        }
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    private static void AddMercadoPagoPaymentParameters(
+        NpgsqlCommand command,
+        MercadoPagoPayment payment,
+        long orderId,
+        long checkoutId,
+        string normalizedStatus)
+    {
+        command.Parameters.AddWithValue("order_id", orderId);
+        command.Parameters.AddWithValue("checkout_id", checkoutId);
+        command.Parameters.AddWithValue("amount", payment.Amount);
+        command.Parameters.AddWithValue("status", normalizedStatus);
+        command.Parameters.AddWithValue("provider_id", payment.PaymentId);
+        command.Parameters.AddWithValue("provider_status", payment.Status);
+        var detail = payment.StatusDetail;
+        if (detail?.Length > 100) detail = detail[..100];
+        command.Parameters.Add("detail", NpgsqlDbType.Varchar).Value = (object?)detail ?? DBNull.Value;
+        command.Parameters.Add("paid_at", NpgsqlDbType.TimestampTz).Value =
+            normalizedStatus == "aprobado" ? payment.ApprovedAt ?? DateTimeOffset.UtcNow : DBNull.Value;
+    }
+
+    private static async Task MarkPaymentEventErrorAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        long eventId,
+        string error,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            UPDATE eventos_pagos SET estado_procesamiento='error',intentos=intentos+1,
+                   ultimo_error=@error,procesado_en=NOW()
+             WHERE id_evento=@event_id;
+            """;
+        command.Parameters.AddWithValue("event_id", eventId);
+        command.Parameters.AddWithValue("error", error);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<CustomerLoyalty?> GetCustomerLoyaltyByPhoneAsync(string phone, CancellationToken cancellationToken)

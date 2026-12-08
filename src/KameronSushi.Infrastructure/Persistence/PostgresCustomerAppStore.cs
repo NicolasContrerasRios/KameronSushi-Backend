@@ -379,7 +379,9 @@ public sealed class PostgresCustomerAppStore(
                    p.total,
                    COALESCE(SUM(d.cantidad), 0)::INTEGER AS cantidad_items,
                    COALESCE((
-                       SELECT STRING_AGG(DISTINCT pago.metodo, ' + ' ORDER BY pago.metodo)
+                       SELECT STRING_AGG(
+                           DISTINCT CASE WHEN pago.proveedor='mercadopago' THEN 'mercadopago' ELSE pago.metodo END,
+                           ' + ' ORDER BY CASE WHEN pago.proveedor='mercadopago' THEN 'mercadopago' ELSE pago.metodo END)
                          FROM pagos pago
                         WHERE pago.id_pedido = p.id_pedido
                    ), 'pendiente') AS medio_pago,
