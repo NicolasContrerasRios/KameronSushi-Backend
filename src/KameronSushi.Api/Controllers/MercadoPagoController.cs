@@ -82,6 +82,29 @@ public sealed class MercadoPagoController(
         return checkout is null ? NotFound() : Ok(checkout);
     }
 
+    [EnableRateLimiting("customer-orders")]
+    [HttpDelete("{operationId:guid}")]
+    public async Task<IActionResult> CancelCheckout(
+        Guid operationId,
+        CancellationToken cancellationToken)
+    {
+        var customer = await GetCustomerAsync(cancellationToken);
+        if (customer is null) return Unauthorized();
+        try
+        {
+            return await store.CancelMercadoPagoCheckoutAsync(operationId, customer.CustomerId, cancellationToken)
+                ? NoContent()
+                : NotFound();
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "El carrito ya no se puede cancelar",
+                detail: exception.Message);
+        }
+    }
+
     private async Task<KameronSushi.Application.Customers.CustomerProfile?> GetCustomerAsync(CancellationToken cancellationToken)
     {
         var authorization = Request.Headers.Authorization.ToString();

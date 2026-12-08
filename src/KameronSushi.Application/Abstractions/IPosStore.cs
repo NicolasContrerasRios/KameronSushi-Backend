@@ -12,6 +12,7 @@ public interface IPosStore
     Task<CreatedOrder> CreateCustomerOrderAsync(CreateCustomerOrder command, long? authenticatedCustomerId, CancellationToken cancellationToken);
     Task<MercadoPagoCheckout?> GetMercadoPagoCheckoutAsync(Guid operationId, long customerId, CancellationToken cancellationToken);
     Task<MercadoPagoCheckout> SaveMercadoPagoCheckoutAsync(SaveMercadoPagoCheckout checkout, long customerId, CancellationToken cancellationToken);
+    Task<bool> CancelMercadoPagoCheckoutAsync(Guid operationId, long customerId, CancellationToken cancellationToken);
     Task ProcessMercadoPagoPaymentAsync(ProcessMercadoPagoPayment payment, CancellationToken cancellationToken);
     Task<CustomerLoyalty?> GetCustomerLoyaltyByPhoneAsync(string phone, CancellationToken cancellationToken);
     Task<CreatedOrder> CreateLocalOrderAsync(CreateLocalOrder command, long userId, CancellationToken cancellationToken);

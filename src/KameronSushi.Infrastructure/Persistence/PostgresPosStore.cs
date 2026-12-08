@@ -575,12 +575,12 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
                    (p.subtotal-p.descuento+p.costo_envio) AS total,p.tipo_entrega,
                    c.id_preferencia,c.url_pago,
                    CASE
+                     WHEN p.estado='cancelado' THEN 'cancelado'
                      WHEN EXISTS(SELECT 1 FROM pagos pg WHERE pg.id_pedido=p.id_pedido AND pg.proveedor='mercadopago' AND pg.estado='aprobado') THEN 'aprobado'
                      WHEN EXISTS(SELECT 1 FROM pagos pg WHERE pg.id_pedido=p.id_pedido AND pg.proveedor='mercadopago' AND pg.estado='reembolsado') THEN 'reembolsado'
                      WHEN EXISTS(SELECT 1 FROM pagos pg WHERE pg.id_pedido=p.id_pedido AND pg.proveedor='mercadopago' AND pg.estado='pendiente') THEN 'pendiente'
                      WHEN EXISTS(SELECT 1 FROM pagos pg WHERE pg.id_pedido=p.id_pedido AND pg.proveedor='mercadopago' AND pg.estado='rechazado') THEN 'rechazado'
                      WHEN EXISTS(SELECT 1 FROM pagos pg WHERE pg.id_pedido=p.id_pedido AND pg.proveedor='mercadopago' AND pg.estado='cancelado') THEN 'cancelado'
-                     WHEN p.estado='cancelado' THEN 'cancelado'
                      ELSE 'pendiente'
                    END AS estado
               FROM pedidos p
@@ -666,6 +666,65 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
         return new MercadoPagoCheckout(
             checkout.OperationId, checkout.OrderId, orderNumber, amount, deliveryType,
             checkout.PreferenceId, checkout.CheckoutUrl, "pendiente");
+    }
+
+    public async Task<bool> CancelMercadoPagoCheckoutAsync(
+        Guid operationId,
+        long customerId,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await using (var operationLock = connection.CreateCommand())
+        {
+            operationLock.Transaction = transaction;
+            operationLock.CommandText = "SELECT pg_advisory_xact_lock(hashtextextended(@id::text,0));";
+            operationLock.Parameters.AddWithValue("id", operationId);
+            await operationLock.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        long orderId;
+        string status;
+        bool hasApprovedPayment;
+        await using (var order = connection.CreateCommand())
+        {
+            order.Transaction = transaction;
+            order.CommandText = """
+                SELECT p.id_pedido,p.estado,
+                       EXISTS(SELECT 1 FROM pagos pg
+                               WHERE pg.id_pedido=p.id_pedido
+                                 AND pg.proveedor='mercadopago' AND pg.estado='aprobado')
+                  FROM pedidos p
+                 WHERE p.id_operacion_cliente=@operation_id AND p.id_cliente=@customer_id
+                 FOR UPDATE;
+                """;
+            order.Parameters.AddWithValue("operation_id", operationId);
+            order.Parameters.AddWithValue("customer_id", customerId);
+            await using var reader = await order.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken)) return false;
+            orderId = reader.GetInt64(0);
+            status = reader.GetString(1);
+            hasApprovedPayment = reader.GetBoolean(2);
+        }
+
+        if (status != "pendiente_pago" || hasApprovedPayment)
+            throw new InvalidOperationException("El pedido ya fue pagado, cancelado o comenzó su preparación.");
+
+        await SetAuditContextAsync(connection, transaction, null, "cliente", "Carrito pendiente cancelado por el cliente", cancellationToken);
+        await using (var cancel = connection.CreateCommand())
+        {
+            cancel.Transaction = transaction;
+            cancel.CommandText = """
+                UPDATE pedidos SET estado='cancelado' WHERE id_pedido=@order_id AND estado='pendiente_pago';
+                UPDATE pagos SET estado='cancelado',detalle_estado='Carrito pendiente cancelado por el cliente',actualizado_en=NOW()
+                 WHERE id_pedido=@order_id AND proveedor='mercadopago' AND estado IN ('pendiente','rechazado');
+                """;
+            cancel.Parameters.AddWithValue("order_id", orderId);
+            if (await cancel.ExecuteNonQueryAsync(cancellationToken) == 0)
+                throw new InvalidOperationException("El carrito cambió de estado antes de poder cancelarlo.");
+        }
+        await transaction.CommitAsync(cancellationToken);
+        return true;
     }
 
     public async Task ProcessMercadoPagoPaymentAsync(
