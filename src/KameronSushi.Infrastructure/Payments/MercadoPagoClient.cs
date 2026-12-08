@@ -195,6 +195,9 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
         var detail = details.Count > 0
             ? string.Join(" | ", details.Distinct(StringComparer.OrdinalIgnoreCase))
             : response.ReasonPhrase;
+        var rawError = root.GetRawText();
+        if (rawError.Length > 1_000) rawError = rawError[..1_000];
+        if (!string.IsNullOrWhiteSpace(rawError)) detail = $"{detail} | Respuesta: {rawError}";
         throw new InvalidOperationException($"Mercado Pago rechazó la solicitud al {operation}: {detail}");
     }
 
