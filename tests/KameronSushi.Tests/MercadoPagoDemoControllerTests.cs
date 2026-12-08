@@ -9,7 +9,7 @@ namespace KameronSushi.Tests;
 public sealed class MercadoPagoDemoControllerTests
 {
     [Fact]
-    public async Task CreateCheckout_CreatesOnlyASandboxDemoPreference()
+    public async Task CreateCheckout_CreatesOnlyASandboxDemoOrder()
     {
         var client = new DemoMercadoPagoClient(isSandbox: true);
         var controller = new MercadoPagoDemoController(client);
@@ -43,17 +43,17 @@ public sealed class MercadoPagoDemoControllerTests
     {
         public bool IsConfigured => true;
         public bool IsSandbox => isSandbox;
-        public MercadoPagoPreferenceRequest? LastRequest { get; private set; }
+        public MercadoPagoOrderRequest? LastRequest { get; private set; }
 
-        public Task<MercadoPagoPreference> CreatePreferenceAsync(
-            MercadoPagoPreferenceRequest request,
+        public Task<MercadoPagoOrder> CreateOrderAsync(
+            MercadoPagoOrderRequest request,
             CancellationToken cancellationToken)
         {
             LastRequest = request;
-            return Task.FromResult(new MercadoPagoPreference("pref-demo", "https://sandbox.mercadopago.cl/demo"));
+            return Task.FromResult(new MercadoPagoOrder("order-demo", "https://www.mercadopago.cl/checkout/v1/redirect?pref_id=demo"));
         }
 
-        public Task<MercadoPagoPayment> GetPaymentAsync(string paymentId, CancellationToken cancellationToken) =>
+        public Task<MercadoPagoPayment> GetOrderAsync(string orderId, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
         public bool ValidateWebhookSignature(string signature, string requestId, string dataId) => false;

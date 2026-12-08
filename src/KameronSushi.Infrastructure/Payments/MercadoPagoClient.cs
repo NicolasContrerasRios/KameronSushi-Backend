@@ -23,8 +23,8 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
 
     public bool IsSandbox => options.UseSandbox;
 
-    public async Task<MercadoPagoPreference> CreatePreferenceAsync(
-        MercadoPagoPreferenceRequest request,
+    public async Task<MercadoPagoOrder> CreateOrderAsync(
+        MercadoPagoOrderRequest request,
         CancellationToken cancellationToken)
     {
         EnsureConfigured();
@@ -32,31 +32,35 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
         var returnBase = $"{options.ReturnScheme}://payment";
         var externalReference = request.IsDemo ? $"demo:{operationId}" : operationId;
         var returnSuffix = request.IsDemo ? $"?operation_id={operationId}&demo=1" : $"?operation_id={operationId}";
+        var amount = request.Amount.ToString("0.##", CultureInfo.InvariantCulture);
         var payload = new
         {
+            type = "online",
+            processing_mode = "manual",
+            total_amount = amount,
+            external_reference = externalReference,
             items = new[]
             {
                 new
                 {
-                    id = operationId,
                     title = request.Description,
-                    quantity = 1,
-                    currency_id = "CLP",
-                    unit_price = request.Amount
+                    unit_price = amount,
+                    quantity = 1
                 }
             },
-            external_reference = externalReference,
-            notification_url = options.WebhookUrl,
-            back_urls = new
+            config = new
             {
-                success = $"{returnBase}/success{returnSuffix}",
-                pending = $"{returnBase}/pending{returnSuffix}",
-                failure = $"{returnBase}/failure{returnSuffix}"
-            },
-            auto_return = "approved"
+                online = new
+                {
+                    success_url = $"{returnBase}/success{returnSuffix}",
+                    pending_url = $"{returnBase}/pending{returnSuffix}",
+                    failure_url = $"{returnBase}/failure{returnSuffix}",
+                    auto_return = "approved"
+                }
+            }
         };
 
-        using var message = new HttpRequestMessage(HttpMethod.Post, "checkout/preferences")
+        using var message = new HttpRequestMessage(HttpMethod.Post, "v1/orders")
         {
             Content = JsonContent.Create(payload)
         };
@@ -65,51 +69,69 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
 
         using var response = await httpClient.SendAsync(message, cancellationToken);
         var document = await ReadJsonAsync(response, cancellationToken);
-        EnsureSuccess(response, document, "crear la preferencia");
+        EnsureSuccess(response, document, "crear la orden");
 
         var root = document.RootElement;
-        var preferenceId = RequiredString(root, "id");
-        var checkoutProperty = options.UseSandbox ? "sandbox_init_point" : "init_point";
-        var checkoutUrl = root.TryGetProperty(checkoutProperty, out var selected)
-            ? selected.GetString()
-            : null;
-        checkoutUrl ??= root.TryGetProperty("init_point", out var fallback) ? fallback.GetString() : null;
+        var orderId = RequiredString(root, "id");
+        var checkoutUrl = root.TryGetProperty("checkout_url", out var checkout) ? checkout.GetString() : null;
         if (string.IsNullOrWhiteSpace(checkoutUrl))
             throw new InvalidOperationException("Mercado Pago no devolvió una URL de checkout.");
 
-        return new MercadoPagoPreference(preferenceId, checkoutUrl);
+        return new MercadoPagoOrder(orderId, checkoutUrl);
     }
 
-    public async Task<MercadoPagoPayment> GetPaymentAsync(
-        string paymentId,
+    public async Task<MercadoPagoPayment> GetOrderAsync(
+        string orderId,
         CancellationToken cancellationToken)
     {
         EnsureConfigured();
-        if (string.IsNullOrWhiteSpace(paymentId))
-            throw new ArgumentException("El identificador de pago es obligatorio.", nameof(paymentId));
+        if (string.IsNullOrWhiteSpace(orderId))
+            throw new ArgumentException("El identificador de la orden es obligatorio.", nameof(orderId));
 
-        using var message = new HttpRequestMessage(HttpMethod.Get, $"v1/payments/{Uri.EscapeDataString(paymentId)}");
+        using var message = new HttpRequestMessage(HttpMethod.Get, $"v1/orders/{Uri.EscapeDataString(orderId)}");
         message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.AccessToken);
         using var response = await httpClient.SendAsync(message, cancellationToken);
         var document = await ReadJsonAsync(response, cancellationToken);
-        EnsureSuccess(response, document, "consultar el pago");
+        EnsureSuccess(response, document, "consultar la orden");
 
         var root = document.RootElement;
-        var amount = root.GetProperty("transaction_amount").GetDecimal();
+        var normalizedStatus = NormalizeOrderStatus(RequiredString(root, "status"));
+        var amount = RequiredDecimal(root, "total_amount");
+        var currency = root.TryGetProperty("currency", out _)
+            ? RequiredString(root, "currency")
+            : RequiredString(root, "currency_id");
+        JsonElement? transaction = null;
+        if (root.TryGetProperty("transactions", out var transactions) &&
+            transactions.TryGetProperty("payments", out var payments) &&
+            payments.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var candidate in payments.EnumerateArray())
+            {
+                transaction = candidate;
+                break;
+            }
+        }
+        // En Orders el identificador estable durante todo el ciclo de vida es el Order ID.
+        // Un Payment ID puede no existir todavía en estados pendientes y aparecer después.
+        var paymentId = RequiredString(root, "id");
+        var statusDetail = transaction is { } transactionValue && transactionValue.TryGetProperty("status_detail", out var transactionDetail)
+            ? ValueAsString(transactionDetail)
+            : root.TryGetProperty("status_detail", out var orderDetail) ? ValueAsString(orderDetail) : null;
         DateTimeOffset? approvedAt = null;
-        if (root.TryGetProperty("date_approved", out var approved) && approved.ValueKind == JsonValueKind.String &&
-            DateTimeOffset.TryParse(approved.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
+        if (normalizedStatus == "approved" &&
+            root.TryGetProperty("last_updated_date", out var updated) && updated.ValueKind == JsonValueKind.String &&
+            DateTimeOffset.TryParse(updated.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
         {
             approvedAt = parsed;
         }
 
         return new MercadoPagoPayment(
-            RequiredString(root, "id"),
+            paymentId,
             RequiredString(root, "external_reference"),
             amount,
-            RequiredString(root, "currency_id"),
-            RequiredString(root, "status"),
-            root.TryGetProperty("status_detail", out var detail) ? detail.GetString() : null,
+            currency,
+            normalizedStatus,
+            statusDetail,
             approvedAt);
     }
 
@@ -176,4 +198,29 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
             ? throw new InvalidOperationException($"Mercado Pago devolvió '{property}' vacío.")
             : result;
     }
+
+    private static decimal RequiredDecimal(JsonElement element, string property)
+    {
+        if (!element.TryGetProperty(property, out var value))
+            throw new InvalidOperationException($"Mercado Pago no devolvió '{property}'.");
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var numeric)) return numeric;
+        if (value.ValueKind == JsonValueKind.String &&
+            decimal.TryParse(value.GetString(), NumberStyles.Number, CultureInfo.InvariantCulture, out var text)) return text;
+        throw new InvalidOperationException($"Mercado Pago devolvió '{property}' con un formato inválido.");
+    }
+
+    private static string? ValueAsString(JsonElement value) =>
+        value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
+            ? null
+            : value.ValueKind == JsonValueKind.String ? value.GetString() : value.ToString();
+
+    private static string NormalizeOrderStatus(string status) => status.ToLowerInvariant() switch
+    {
+        "processed" => "approved",
+        "failed" => "rejected",
+        "canceled" => "cancelled",
+        "refunded" => "refunded",
+        "charged_back" => "charged_back",
+        _ => "pending"
+    };
 }

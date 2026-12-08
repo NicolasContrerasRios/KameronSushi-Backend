@@ -6,11 +6,11 @@ public interface IMercadoPagoClient
 {
     bool IsConfigured { get; }
     bool IsSandbox { get; }
-    Task<MercadoPagoPreference> CreatePreferenceAsync(
-        MercadoPagoPreferenceRequest request,
+    Task<MercadoPagoOrder> CreateOrderAsync(
+        MercadoPagoOrderRequest request,
         CancellationToken cancellationToken);
-    Task<MercadoPagoPayment> GetPaymentAsync(
-        string paymentId,
+    Task<MercadoPagoPayment> GetOrderAsync(
+        string orderId,
         CancellationToken cancellationToken);
     bool ValidateWebhookSignature(string signature, string requestId, string dataId);
 }

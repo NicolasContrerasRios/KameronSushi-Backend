@@ -1,6 +1,6 @@
 namespace KameronSushi.Application.Payments;
 
-public sealed record MercadoPagoPreferenceRequest(
+public sealed record MercadoPagoOrderRequest(
     Guid OperationId,
     int OrderNumber,
     decimal Amount,
@@ -12,8 +12,8 @@ public sealed record DemoMercadoPagoCheckoutRequest(
     int Amount,
     string DeliveryType);
 
-public sealed record MercadoPagoPreference(
-    string PreferenceId,
+public sealed record MercadoPagoOrder(
+    string OrderId,
     string CheckoutUrl);
 
 public sealed record MercadoPagoPayment(

@@ -14,7 +14,8 @@ namespace KameronSushi.Api.Controllers;
 public sealed class MercadoPagoController(
     IPosStore store,
     ICustomerAppStore customerStore,
-    IMercadoPagoClient mercadoPago) : ControllerBase
+    IMercadoPagoClient mercadoPago,
+    ILogger<MercadoPagoController>? logger = null) : ControllerBase
 {
     [EnableRateLimiting("customer-orders")]
     [HttpPost("checkout")]
@@ -39,8 +40,8 @@ public sealed class MercadoPagoController(
             if (created.Total <= 0)
                 return BadRequest(new ProblemDetails { Status = 400, Title = "Monto inválido", Detail = "El pago en línea debe tener un total mayor que cero." });
 
-            var preference = await mercadoPago.CreatePreferenceAsync(
-                new MercadoPagoPreferenceRequest(
+            var providerOrder = await mercadoPago.CreateOrderAsync(
+                new MercadoPagoOrderRequest(
                     request.ClientOrderId,
                     created.OrderNumber ?? checked((int)created.OrderId),
                     created.Total,
@@ -50,8 +51,8 @@ public sealed class MercadoPagoController(
                 new SaveMercadoPagoCheckout(
                     request.ClientOrderId,
                     created.OrderId,
-                    preference.PreferenceId,
-                    preference.CheckoutUrl,
+                    providerOrder.OrderId,
+                    providerOrder.CheckoutUrl,
                     created.Total),
                 customer.CustomerId,
                 cancellationToken);
@@ -79,7 +80,29 @@ public sealed class MercadoPagoController(
         var customer = await GetCustomerAsync(cancellationToken);
         if (customer is null) return Unauthorized();
         var checkout = await store.GetMercadoPagoCheckoutAsync(operationId, customer.CustomerId, cancellationToken);
-        return checkout is null ? NotFound() : Ok(checkout);
+        if (checkout is null) return NotFound();
+
+        // El webhook sigue siendo la vía principal. Esta consulta recupera el estado si el
+        // webhook se retrasa o Mercado Pago necesita reintentarlo mientras Android consulta.
+        if (mercadoPago.IsConfigured && string.Equals(checkout.Status, "pendiente", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var payment = await mercadoPago.GetOrderAsync(checkout.PreferenceId, cancellationToken);
+                await store.ProcessMercadoPagoPaymentAsync(
+                    new ProcessMercadoPagoPayment(
+                        $"poll:{checkout.PreferenceId}:{payment.Status}:{payment.StatusDetail ?? "none"}",
+                        "order.poll",
+                        payment),
+                    cancellationToken);
+                checkout = await store.GetMercadoPagoCheckoutAsync(operationId, customer.CustomerId, cancellationToken) ?? checkout;
+            }
+            catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException)
+            {
+                logger?.LogWarning(exception, "No se pudo sincronizar la orden de Mercado Pago {OrderId}; se devolverá el estado guardado.", checkout.PreferenceId);
+            }
+        }
+        return Ok(checkout);
     }
 
     [EnableRateLimiting("customer-orders")]
@@ -141,8 +164,8 @@ public sealed class MercadoPagoDemoController(IMercadoPagoClient mercadoPago) : 
 
         try
         {
-            var preference = await mercadoPago.CreatePreferenceAsync(
-                new MercadoPagoPreferenceRequest(
+            var providerOrder = await mercadoPago.CreateOrderAsync(
+                new MercadoPagoOrderRequest(
                     request.OperationId,
                     0,
                     request.Amount,
@@ -157,8 +180,8 @@ public sealed class MercadoPagoDemoController(IMercadoPagoClient mercadoPago) : 
                     0,
                     request.Amount,
                     request.DeliveryType,
-                    preference.PreferenceId,
-                    preference.CheckoutUrl,
+                    providerOrder.OrderId,
+                    providerOrder.CheckoutUrl,
                     "pendiente"));
         }
         catch (InvalidOperationException exception)
@@ -188,13 +211,14 @@ public sealed class MercadoPagoWebhookController(
 
         var type = Request.Query["type"].ToString();
         if (string.IsNullOrWhiteSpace(type) && body.TryGetProperty("type", out var bodyType)) type = bodyType.GetString() ?? string.Empty;
-        if (!string.Equals(type, "payment", StringComparison.OrdinalIgnoreCase)) return Ok();
+        if (!string.Equals(type, "order", StringComparison.OrdinalIgnoreCase)) return Ok();
 
-        var eventId = body.TryGetProperty("id", out var id) ? id.ToString() : requestId;
         var action = body.TryGetProperty("action", out var actionElement) ? actionElement.GetString() : null;
+        var notificationId = body.TryGetProperty("id", out var id) ? id.ToString() : requestId;
+        var eventId = $"{notificationId}:{action ?? type}";
         try
         {
-            var payment = await mercadoPago.GetPaymentAsync(dataId, cancellationToken);
+            var payment = await mercadoPago.GetOrderAsync(dataId, cancellationToken);
             if (payment.ExternalReference.StartsWith("demo:", StringComparison.OrdinalIgnoreCase))
             {
                 logger.LogInformation("Pago de demostración {PaymentId} recibido con estado {Status}.", payment.PaymentId, payment.Status);

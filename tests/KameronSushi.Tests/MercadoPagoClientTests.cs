@@ -15,7 +15,7 @@ public sealed class MercadoPagoClientTests
     public void ValidateWebhookSignature_AcceptsTheExpectedHmac()
     {
         const string secret = "webhook-secret-test";
-        const string dataId = "987654321";
+        const string dataId = "ORD01JTEST";
         const string requestId = "request-123";
         const string timestamp = "1781009491";
         var manifest = $"id:{dataId};request-id:{requestId};ts:{timestamp};";
@@ -35,55 +35,111 @@ public sealed class MercadoPagoClientTests
     }
 
     [Fact]
-    public async Task CreatePreference_UsesSandboxUrlAndKeepsTokenInAuthorizationHeader()
+    public async Task CreateOrder_UsesOrdersApiAndKeepsTokenInAuthorizationHeader()
     {
         var handler = new RecordingHandler("""
-            {"id":"pref-123","init_point":"https://www.mercadopago.cl/init","sandbox_init_point":"https://sandbox.mercadopago.cl/init"}
+            {"id":"ORD01JTEST","checkout_url":"https://www.mercadopago.cl/checkout/v1/redirect?pref_id=test"}
             """);
-        var client = CreateClient(new MercadoPagoOptions
-        {
-            AccessToken = "TEST-private-token",
-            WebhookSecret = "secret",
-            WebhookUrl = "https://example.test/api/webhooks/mercadopago",
-            UseSandbox = true
-        }, handler);
+        var client = CreateClient(CreateOptions(), handler);
         var operationId = Guid.Parse("4cdebe08-1d82-4e6f-a9da-e7fc37aa0dcb");
 
-        var preference = await client.CreatePreferenceAsync(
-            new MercadoPagoPreferenceRequest(operationId, 18, 15990, "Pedido #18"),
+        var order = await client.CreateOrderAsync(
+            new MercadoPagoOrderRequest(operationId, 18, 15990, "Pedido #18"),
             CancellationToken.None);
 
-        Assert.Equal("pref-123", preference.PreferenceId);
-        Assert.Equal("https://sandbox.mercadopago.cl/init", preference.CheckoutUrl);
-        Assert.Equal("Bearer", handler.Request!.Headers.Authorization!.Scheme);
+        Assert.Equal("ORD01JTEST", order.OrderId);
+        Assert.Contains("/checkout/v1/redirect", order.CheckoutUrl);
+        Assert.Equal(HttpMethod.Post, handler.Request!.Method);
+        Assert.Equal("/v1/orders", handler.Request.RequestUri!.AbsolutePath);
+        Assert.Equal("Bearer", handler.Request.Headers.Authorization!.Scheme);
         Assert.Equal("TEST-private-token", handler.Request.Headers.Authorization.Parameter);
         Assert.Equal(operationId.ToString("D"), handler.Request.Headers.GetValues("X-Idempotency-Key").Single());
         Assert.DoesNotContain("TEST-private-token", handler.Body!);
-        Assert.Contains(operationId.ToString("D"), handler.Body!);
+        Assert.Contains("\"type\":\"online\"", handler.Body!);
+        Assert.Contains("\"processing_mode\":\"manual\"", handler.Body!);
+        Assert.Contains("\"total_amount\":\"15990\"", handler.Body!);
+        Assert.Contains("\"config\":{\"online\":", handler.Body!);
+        Assert.DoesNotContain("notification_url", handler.Body!);
     }
 
     [Fact]
-    public async Task CreateDemoPreference_MarksReferenceAndReturnUrlsAsDemo()
+    public async Task CreateDemoOrder_MarksReferenceAndReturnUrlsAsDemo()
     {
         var handler = new RecordingHandler("""
-            {"id":"pref-demo","sandbox_init_point":"https://sandbox.mercadopago.cl/demo"}
+            {"id":"ORD-DEMO","checkout_url":"https://www.mercadopago.cl/checkout/v1/redirect?pref_id=demo"}
             """);
-        var client = CreateClient(new MercadoPagoOptions
-        {
-            AccessToken = "TEST-private-token",
-            WebhookSecret = "secret",
-            WebhookUrl = "https://example.test/api/webhooks/mercadopago",
-            UseSandbox = true
-        }, handler);
+        var client = CreateClient(CreateOptions(), handler);
         var operationId = Guid.Parse("9f273dbe-9cf1-4e9e-9f25-f260f965bdf5");
 
-        await client.CreatePreferenceAsync(
-            new MercadoPagoPreferenceRequest(operationId, 0, 6990, "Demostración", IsDemo: true),
+        await client.CreateOrderAsync(
+            new MercadoPagoOrderRequest(operationId, 0, 6990, "Demostración", IsDemo: true),
             CancellationToken.None);
 
         Assert.Contains($"demo:{operationId:D}", handler.Body!);
         Assert.Contains("demo=1", handler.Body!);
     }
+
+    [Fact]
+    public async Task GetOrder_NormalizesProcessedOrderAsApprovedPayment()
+    {
+        var handler = new RecordingHandler("""
+            {
+              "id":"ORD01JTEST",
+              "external_reference":"4cdebe08-1d82-4e6f-a9da-e7fc37aa0dcb",
+              "total_amount":"15990.00",
+              "currency":"CLP",
+              "status":"processed",
+              "status_detail":"accredited",
+              "last_updated_date":"2026-12-08T19:30:00.000-03:00",
+              "transactions":{"payments":[{"id":"PAY01JTEST","status":"processed","status_detail":"accredited"}]}
+            }
+            """, HttpStatusCode.OK);
+        var client = CreateClient(CreateOptions(), handler);
+
+        var payment = await client.GetOrderAsync("ORD01JTEST", CancellationToken.None);
+
+        Assert.Equal(HttpMethod.Get, handler.Request!.Method);
+        Assert.Equal("/v1/orders/ORD01JTEST", handler.Request.RequestUri!.AbsolutePath);
+        Assert.Equal("ORD01JTEST", payment.PaymentId);
+        Assert.Equal(15990m, payment.Amount);
+        Assert.Equal("CLP", payment.Currency);
+        Assert.Equal("approved", payment.Status);
+        Assert.Equal("accredited", payment.StatusDetail);
+        Assert.NotNull(payment.ApprovedAt);
+    }
+
+    [Fact]
+    public async Task GetOrder_NormalizesFailedOrderAsRejectedAndKeepsOriginalAmount()
+    {
+        var handler = new RecordingHandler("""
+            {
+              "id":"ORD-FAILED",
+              "external_reference":"4cdebe08-1d82-4e6f-a9da-e7fc37aa0dcb",
+              "total_amount":"15990.00",
+              "total_paid_amount":"0.00",
+              "currency":"CLP",
+              "status":"failed",
+              "status_detail":"cc_rejected_other_reason",
+              "transactions":{"payments":[]}
+            }
+            """, HttpStatusCode.OK);
+        var client = CreateClient(CreateOptions(), handler);
+
+        var payment = await client.GetOrderAsync("ORD-FAILED", CancellationToken.None);
+
+        Assert.Equal("ORD-FAILED", payment.PaymentId);
+        Assert.Equal(15990m, payment.Amount);
+        Assert.Equal("rejected", payment.Status);
+        Assert.Null(payment.ApprovedAt);
+    }
+
+    private static MercadoPagoOptions CreateOptions() => new()
+    {
+        AccessToken = "TEST-private-token",
+        WebhookSecret = "secret",
+        WebhookUrl = "https://example.test/api/webhooks/mercadopago",
+        UseSandbox = true
+    };
 
     private static MercadoPagoClient CreateClient(MercadoPagoOptions options, HttpMessageHandler? handler = null)
     {
@@ -92,7 +148,7 @@ public sealed class MercadoPagoClientTests
         return new MercadoPagoClient(httpClient, Options.Create(options));
     }
 
-    private sealed class RecordingHandler(string response) : HttpMessageHandler
+    private sealed class RecordingHandler(string response, HttpStatusCode statusCode = HttpStatusCode.Created) : HttpMessageHandler
     {
         public HttpRequestMessage? Request { get; private set; }
         public string? Body { get; private set; }
@@ -101,7 +157,7 @@ public sealed class MercadoPagoClientTests
         {
             Request = request;
             Body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
-            return new HttpResponseMessage(HttpStatusCode.Created)
+            return new HttpResponseMessage(statusCode)
             {
                 Content = new StringContent(response, Encoding.UTF8, "application/json")
             };
