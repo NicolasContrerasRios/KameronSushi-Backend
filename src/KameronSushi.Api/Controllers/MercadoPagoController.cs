@@ -248,7 +248,7 @@ public sealed class MercadoPagoWebhookController(
         try
         {
             var payment = await mercadoPago.GetOrderAsync(dataId, cancellationToken);
-            if (payment.ExternalReference.StartsWith("demo:", StringComparison.OrdinalIgnoreCase))
+            if (payment.ExternalReference.StartsWith("demo_", StringComparison.OrdinalIgnoreCase))
             {
                 logger.LogInformation("Pago de demostración {PaymentId} recibido con estado {Status}.", payment.PaymentId, payment.Status);
                 return Ok();

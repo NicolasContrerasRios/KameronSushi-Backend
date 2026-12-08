@@ -56,6 +56,7 @@ public sealed class MercadoPagoClientTests
         Assert.Equal("TEST-private-token", handler.Request.Headers.Authorization.Parameter);
         Assert.Equal(operationId.ToString("D"), handler.Request.Headers.GetValues("X-Idempotency-Key").Single());
         Assert.DoesNotContain("TEST-private-token", handler.Body!);
+        Assert.Contains($"\"external_reference\":\"{operationId:N}\"", handler.Body!);
         Assert.Contains("\"type\":\"online\"", handler.Body!);
         Assert.Contains("\"processing_mode\":\"manual\"", handler.Body!);
         Assert.Contains("\"total_amount\":\"15990\"", handler.Body!);
@@ -78,7 +79,7 @@ public sealed class MercadoPagoClientTests
             new MercadoPagoOrderRequest(operationId, 0, 6990, "Demostración", IsDemo: true),
             CancellationToken.None);
 
-        Assert.Contains($"demo:{operationId:D}", handler.Body!);
+        Assert.Contains($"demo_{operationId:N}", handler.Body!);
         Assert.Contains("demo=1", handler.Body!);
     }
 

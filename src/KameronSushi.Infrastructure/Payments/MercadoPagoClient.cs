@@ -32,7 +32,8 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
         EnsureConfigured();
         var operationId = request.OperationId.ToString("D");
         var returnBase = $"{options.PublicBaseUrl.TrimEnd('/')}/api/payments/mercadopago/return";
-        var externalReference = request.IsDemo ? $"demo:{operationId}" : operationId;
+        var compactOperationId = request.OperationId.ToString("N");
+        var externalReference = request.IsDemo ? $"demo_{compactOperationId}" : compactOperationId;
         var returnSuffix = request.IsDemo ? $"?operation_id={operationId}&demo=1" : $"?operation_id={operationId}";
         var amount = request.Amount.ToString("0.##", CultureInfo.InvariantCulture);
         var payload = new
