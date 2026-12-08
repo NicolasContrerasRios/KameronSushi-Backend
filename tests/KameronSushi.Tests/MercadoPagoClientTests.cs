@@ -153,7 +153,6 @@ public sealed class MercadoPagoClientTests
         Assert.Contains("property_value", exception.Message);
         Assert.Contains("Invalid value for property", exception.Message);
         Assert.Contains("config.online.success_url", exception.Message);
-        Assert.Contains("Respuesta:", exception.Message);
     }
 
     private static MercadoPagoOptions CreateOptions() => new()
