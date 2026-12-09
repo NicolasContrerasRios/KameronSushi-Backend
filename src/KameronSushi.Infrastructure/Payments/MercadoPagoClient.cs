@@ -36,23 +36,26 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
         var externalReference = request.IsDemo ? $"demo_{compactOperationId}" : compactOperationId;
         var returnSuffix = request.IsDemo ? $"?operation_id={operationId}&demo=1" : $"?operation_id={operationId}";
         var amount = request.Amount.ToString("0.##", CultureInfo.InvariantCulture);
-        var payload = new
+        var payload = new Dictionary<string, object?>
         {
-            type = "online",
-            processing_mode = "manual",
-            total_amount = amount,
-            external_reference = externalReference,
-            items = new[]
+            ["type"] = "online",
+            ["processing_mode"] = "manual",
+            ["total_amount"] = amount,
+            ["external_reference"] = externalReference,
+            ["description"] = request.Description,
+            ["items"] = new[]
             {
                 new
                 {
                     title = request.Description,
+                    description = request.Description,
                     unit_price = amount,
                     quantity = 1
                 }
             },
-            config = new
+            ["config"] = new
             {
+                statement_descriptor = "KAMERON SUSHI",
                 online = new
                 {
                     success_url = $"{returnBase}/success{returnSuffix}",
@@ -62,6 +65,18 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
                 }
             }
         };
+        if (!string.IsNullOrWhiteSpace(request.PayerEmail))
+        {
+            var payer = new Dictionary<string, object?>
+            {
+                ["email"] = request.PayerEmail.Trim().ToLowerInvariant()
+            };
+            if (!string.IsNullOrWhiteSpace(request.PayerFirstName))
+                payer["first_name"] = request.PayerFirstName.Trim();
+            if (!string.IsNullOrWhiteSpace(request.PayerLastName))
+                payer["last_name"] = request.PayerLastName.Trim();
+            payload["payer"] = payer;
+        }
 
         using var message = new HttpRequestMessage(HttpMethod.Post, "v1/orders")
         {

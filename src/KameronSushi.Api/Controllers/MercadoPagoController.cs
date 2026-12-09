@@ -74,7 +74,10 @@ public sealed class MercadoPagoController(
                     request.ClientOrderId,
                     created.OrderNumber ?? checked((int)created.OrderId),
                     created.Total,
-                    $"Pedido Kameron Sushi #{created.OrderNumber ?? created.OrderId}"),
+                    $"Pedido Kameron Sushi #{created.OrderNumber ?? created.OrderId}",
+                    PayerEmail: customer.Email,
+                    PayerFirstName: SplitCustomerName(customer.Name).FirstName,
+                    PayerLastName: SplitCustomerName(customer.Name).LastName),
                 cancellationToken);
             var checkout = await store.SaveMercadoPagoCheckoutAsync(
                 new SaveMercadoPagoCheckout(
@@ -166,6 +169,17 @@ public sealed class MercadoPagoController(
         return string.IsNullOrWhiteSpace(token)
             ? null
             : await customerStore.GetSessionCustomerAsync(token, cancellationToken);
+    }
+
+    private static (string FirstName, string? LastName) SplitCustomerName(string name)
+    {
+        var parts = name.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return parts.Length switch
+        {
+            0 => ("Cliente", null),
+            1 => (parts[0], null),
+            _ => (parts[0], parts[1])
+        };
     }
 }
 

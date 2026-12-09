@@ -5,7 +5,10 @@ public sealed record MercadoPagoOrderRequest(
     int OrderNumber,
     decimal Amount,
     string Description,
-    bool IsDemo = false);
+    bool IsDemo = false,
+    string? PayerEmail = null,
+    string? PayerFirstName = null,
+    string? PayerLastName = null);
 
 public sealed record DemoMercadoPagoCheckoutRequest(
     Guid OperationId,

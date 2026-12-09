@@ -45,7 +45,14 @@ public sealed class MercadoPagoClientTests
         var operationId = Guid.Parse("4cdebe08-1d82-4e6f-a9da-e7fc37aa0dcb");
 
         var order = await client.CreateOrderAsync(
-            new MercadoPagoOrderRequest(operationId, 18, 15990, "Pedido #18"),
+            new MercadoPagoOrderRequest(
+                operationId,
+                18,
+                15990,
+                "Pedido #18",
+                PayerEmail: "COMPRADOR@EXAMPLE.COM ",
+                PayerFirstName: "Nicolas",
+                PayerLastName: "Contreras"),
             CancellationToken.None);
 
         Assert.Equal("ORD01JTEST", order.OrderId);
@@ -60,7 +67,11 @@ public sealed class MercadoPagoClientTests
         Assert.Contains("\"type\":\"online\"", handler.Body!);
         Assert.Contains("\"processing_mode\":\"manual\"", handler.Body!);
         Assert.Contains("\"total_amount\":\"15990\"", handler.Body!);
-        Assert.Contains("\"config\":{\"online\":", handler.Body!);
+        Assert.Contains("\"description\":\"Pedido #18\"", handler.Body!);
+        Assert.Contains("\"statement_descriptor\":\"KAMERON SUSHI\"", handler.Body!);
+        Assert.Contains("\"email\":\"comprador@example.com\"", handler.Body!);
+        Assert.Contains("\"first_name\":\"Nicolas\"", handler.Body!);
+        Assert.Contains("\"last_name\":\"Contreras\"", handler.Body!);
         Assert.Contains("https://backend.example.test/api/payments/mercadopago/return/success", handler.Body!);
         Assert.DoesNotContain("kameronsushi://", handler.Body!);
         Assert.DoesNotContain("notification_url", handler.Body!);
