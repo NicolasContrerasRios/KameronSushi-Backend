@@ -176,7 +176,10 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
         }
         if (string.IsNullOrWhiteSpace(timestamp) || string.IsNullOrWhiteSpace(receivedHash)) return false;
 
-        var manifest = $"id:{dataId};request-id:{requestId};ts:{timestamp};";
+        // Mercado Pago normaliza en minúsculas los data.id alfanuméricos al
+        // construir el manifiesto de firma (los Order ID llegan como ORDTST...).
+        var normalizedDataId = dataId.ToLowerInvariant();
+        var manifest = $"id:{normalizedDataId};request-id:{requestId};ts:{timestamp};";
         var expected = HMACSHA256.HashData(
             Encoding.UTF8.GetBytes(options.WebhookSecret),
             Encoding.UTF8.GetBytes(manifest));

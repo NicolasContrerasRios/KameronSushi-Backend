@@ -18,7 +18,7 @@ public sealed class MercadoPagoClientTests
         const string dataId = "ORD01JTEST";
         const string requestId = "request-123";
         const string timestamp = "1781009491";
-        var manifest = $"id:{dataId};request-id:{requestId};ts:{timestamp};";
+        var manifest = $"id:{dataId.ToLowerInvariant()};request-id:{requestId};ts:{timestamp};";
         var hash = Convert.ToHexString(HMACSHA256.HashData(
             Encoding.UTF8.GetBytes(secret),
             Encoding.UTF8.GetBytes(manifest))).ToLowerInvariant();
