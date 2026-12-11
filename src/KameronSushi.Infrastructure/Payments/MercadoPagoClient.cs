@@ -34,7 +34,9 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
         var returnBase = $"{options.PublicBaseUrl.TrimEnd('/')}/api/payments/mercadopago/return";
         var compactOperationId = request.OperationId.ToString("N");
         var externalReference = request.IsDemo ? $"demo_{compactOperationId}" : compactOperationId;
-        var returnSuffix = request.IsDemo ? $"?operation_id={operationId}&demo=1" : $"?operation_id={operationId}";
+        // ASP.NET Core's bool model binder accepts true/false, not 1/0. The
+        // return controller later translates this back to demo=1 for Android.
+        var returnSuffix = request.IsDemo ? $"?operation_id={operationId}&demo=true" : $"?operation_id={operationId}";
         var amount = request.Amount.ToString("0.##", CultureInfo.InvariantCulture);
         var payload = new Dictionary<string, object?>
         {
@@ -176,17 +178,25 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
         }
         if (string.IsNullOrWhiteSpace(timestamp) || string.IsNullOrWhiteSpace(receivedHash)) return false;
 
-        // Mercado Pago normaliza en minúsculas los data.id alfanuméricos al
-        // construir el manifiesto de firma (los Order ID llegan como ORDTST...).
-        var normalizedDataId = dataId.ToLowerInvariant();
-        var manifest = $"id:{normalizedDataId};request-id:{requestId};ts:{timestamp};";
-        var expected = HMACSHA256.HashData(
-            Encoding.UTF8.GetBytes(options.WebhookSecret),
-            Encoding.UTF8.GetBytes(manifest));
         byte[] received;
         try { received = Convert.FromHexString(receivedHash); }
         catch (FormatException) { return false; }
-        return received.Length == expected.Length && CryptographicOperations.FixedTimeEquals(received, expected);
+
+        // La documentación general de Mercado Pago indica minúsculas para IDs
+        // alfanuméricos. Orders ha enviado también el ID conservando mayúsculas,
+        // por lo que comprobamos ambas canonicalizaciones. En ambos casos la
+        // solicitud solo se acepta si el HMAC-SHA256 coincide con el secreto.
+        return SignatureMatches(dataId.ToLowerInvariant()) ||
+               (!string.Equals(dataId, dataId.ToLowerInvariant(), StringComparison.Ordinal) && SignatureMatches(dataId));
+
+        bool SignatureMatches(string canonicalDataId)
+        {
+            var manifest = $"id:{canonicalDataId};request-id:{requestId};ts:{timestamp};";
+            var expected = HMACSHA256.HashData(
+                Encoding.UTF8.GetBytes(options.WebhookSecret),
+                Encoding.UTF8.GetBytes(manifest));
+            return received.Length == expected.Length && CryptographicOperations.FixedTimeEquals(received, expected);
+        }
     }
 
     private void EnsureConfigured()

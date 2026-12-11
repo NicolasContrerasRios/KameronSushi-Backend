@@ -36,6 +36,28 @@ public sealed class MercadoPagoClientTests
     }
 
     [Fact]
+    public void ValidateWebhookSignature_AcceptsOrdersManifestThatPreservesDataIdCase()
+    {
+        const string secret = "webhook-secret-test";
+        const string dataId = "ORDTST01M9JX89FEE3SHQBGVVWSVNAPF";
+        const string requestId = "request-orders-123";
+        const string timestamp = "1797008424";
+        var manifest = $"id:{dataId};request-id:{requestId};ts:{timestamp};";
+        var hash = Convert.ToHexString(HMACSHA256.HashData(
+            Encoding.UTF8.GetBytes(secret),
+            Encoding.UTF8.GetBytes(manifest))).ToLowerInvariant();
+        var client = CreateClient(new MercadoPagoOptions
+        {
+            AccessToken = "TEST-token",
+            WebhookSecret = secret,
+            WebhookUrl = "https://example.test/api/webhooks/mercadopago",
+            PublicBaseUrl = "https://backend.example.test"
+        });
+
+        Assert.True(client.ValidateWebhookSignature($"ts={timestamp},v1={hash}", requestId, dataId));
+    }
+
+    [Fact]
     public async Task CreateOrder_UsesOrdersApiAndKeepsTokenInAuthorizationHeader()
     {
         var handler = new RecordingHandler("""
@@ -91,7 +113,7 @@ public sealed class MercadoPagoClientTests
             CancellationToken.None);
 
         Assert.Contains($"demo_{operationId:N}", handler.Body!);
-        Assert.Contains("demo=1", handler.Body!);
+        Assert.Contains("demo=true", handler.Body!);
     }
 
     [Fact]
