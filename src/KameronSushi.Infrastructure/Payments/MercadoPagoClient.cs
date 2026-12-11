@@ -158,9 +158,7 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
     public bool ValidateWebhookSignature(string signature, string requestId, string dataId)
     {
         if (string.IsNullOrWhiteSpace(options.WebhookSecret) ||
-            string.IsNullOrWhiteSpace(signature) ||
-            string.IsNullOrWhiteSpace(requestId) ||
-            string.IsNullOrWhiteSpace(dataId))
+            string.IsNullOrWhiteSpace(signature))
         {
             return false;
         }
@@ -186,12 +184,21 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
         // alfanuméricos. Orders ha enviado también el ID conservando mayúsculas,
         // por lo que comprobamos ambas canonicalizaciones. En ambos casos la
         // solicitud solo se acepta si el HMAC-SHA256 coincide con el secreto.
+        if (string.IsNullOrWhiteSpace(dataId)) return SignatureMatches(null);
+
         return SignatureMatches(dataId.ToLowerInvariant()) ||
                (!string.Equals(dataId, dataId.ToLowerInvariant(), StringComparison.Ordinal) && SignatureMatches(dataId));
 
-        bool SignatureMatches(string canonicalDataId)
+        bool SignatureMatches(string? canonicalDataId)
         {
-            var manifest = $"id:{canonicalDataId};request-id:{requestId};ts:{timestamp};";
+            // Mercado Pago firma únicamente los componentes presentes en la
+            // solicitud. Checkout Pro Orders puede enviar data.id sólo en el
+            // JSON, sin incluirlo en la query; en ese caso no pertenece al
+            // manifiesto aunque se use después para procesar la orden.
+            var manifest = string.Empty;
+            if (!string.IsNullOrWhiteSpace(canonicalDataId)) manifest += $"id:{canonicalDataId};";
+            if (!string.IsNullOrWhiteSpace(requestId)) manifest += $"request-id:{requestId};";
+            manifest += $"ts:{timestamp};";
             var expected = HMACSHA256.HashData(
                 Encoding.UTF8.GetBytes(options.WebhookSecret),
                 Encoding.UTF8.GetBytes(manifest));

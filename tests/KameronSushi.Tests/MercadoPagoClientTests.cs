@@ -58,6 +58,27 @@ public sealed class MercadoPagoClientTests
     }
 
     [Fact]
+    public void ValidateWebhookSignature_OmitsDataIdWhenOrdersSendsItOnlyInTheBody()
+    {
+        const string secret = "webhook-secret-test";
+        const string requestId = "request-orders-with-body-id";
+        const string timestamp = "1797008424";
+        var manifest = $"request-id:{requestId};ts:{timestamp};";
+        var hash = Convert.ToHexString(HMACSHA256.HashData(
+            Encoding.UTF8.GetBytes(secret),
+            Encoding.UTF8.GetBytes(manifest))).ToLowerInvariant();
+        var client = CreateClient(new MercadoPagoOptions
+        {
+            AccessToken = "TEST-token",
+            WebhookSecret = secret,
+            WebhookUrl = "https://example.test/api/webhooks/mercadopago",
+            PublicBaseUrl = "https://backend.example.test"
+        });
+
+        Assert.True(client.ValidateWebhookSignature($"ts={timestamp},v1={hash}", requestId, string.Empty));
+    }
+
+    [Fact]
     public async Task CreateOrder_UsesOrdersApiAndKeepsTokenInAuthorizationHeader()
     {
         var handler = new RecordingHandler("""

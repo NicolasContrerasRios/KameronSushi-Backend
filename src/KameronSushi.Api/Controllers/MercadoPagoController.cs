@@ -247,10 +247,11 @@ public sealed class MercadoPagoWebhookController(
     {
         var signature = Request.Headers["x-signature"].ToString();
         var requestId = Request.Headers["x-request-id"].ToString();
-        var dataId = Request.Query["data.id"].ToString();
+        var signatureDataId = Request.Query["data.id"].ToString();
+        var dataId = signatureDataId;
         if (string.IsNullOrWhiteSpace(dataId) && body.TryGetProperty("data", out var data) && data.TryGetProperty("id", out var bodyDataId))
             dataId = bodyDataId.ToString();
-        if (!mercadoPago.ValidateWebhookSignature(signature, requestId, dataId)) return Unauthorized();
+        if (!mercadoPago.ValidateWebhookSignature(signature, requestId, signatureDataId)) return Unauthorized();
 
         var type = Request.Query["type"].ToString();
         if (string.IsNullOrWhiteSpace(type) && body.TryGetProperty("type", out var bodyType)) type = bodyType.GetString() ?? string.Empty;
