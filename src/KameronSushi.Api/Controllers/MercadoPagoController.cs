@@ -251,7 +251,28 @@ public sealed class MercadoPagoWebhookController(
         var dataId = signatureDataId;
         if (string.IsNullOrWhiteSpace(dataId) && body.TryGetProperty("data", out var data) && data.TryGetProperty("id", out var bodyDataId))
             dataId = bodyDataId.ToString();
-        if (!mercadoPago.ValidateWebhookSignature(signature, requestId, signatureDataId)) return Unauthorized();
+        if (!mercadoPago.ValidateWebhookSignature(signature, requestId, signatureDataId))
+        {
+            // Diagnóstico deliberadamente limitado: no registra el secreto,
+            // los valores de la firma ni el request-id. Sólo su estructura.
+            var signatureSegmentNames = signature
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(segment =>
+                {
+                    var separator = segment.IndexOf('=');
+                    return separator > 0 ? segment[..separator].Trim() : "sin-separador";
+                })
+                .ToArray();
+            logger.LogWarning(
+                "Firma Mercado Pago rechazada. SignatureLength={SignatureLength}, Segments={Segments}, " +
+                "RequestIdLength={RequestIdLength}, QueryDataIdPresent={QueryDataIdPresent}, BodyDataIdPresent={BodyDataIdPresent}.",
+                signature.Length,
+                string.Join('|', signatureSegmentNames),
+                requestId.Length,
+                !string.IsNullOrWhiteSpace(signatureDataId),
+                !string.IsNullOrWhiteSpace(dataId));
+            return Unauthorized();
+        }
 
         var type = Request.Query["type"].ToString();
         if (string.IsNullOrWhiteSpace(type) && body.TryGetProperty("type", out var bodyType)) type = bodyType.GetString() ?? string.Empty;
