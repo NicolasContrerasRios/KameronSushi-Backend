@@ -180,6 +180,23 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
         try { received = Convert.FromHexString(receivedHash); }
         catch (FormatException) { return false; }
 
+        var signingKeys = new List<byte[]>
+        {
+            Encoding.UTF8.GetBytes(options.WebhookSecret)
+        };
+        // La firma secreta de Mercado Pago se presenta como 64 caracteres
+        // hexadecimales. Algunas entregas de Orders la interpretan como los
+        // 32 bytes representados, no como los 64 caracteres UTF-8.
+        try
+        {
+            var decodedKey = Convert.FromHexString(options.WebhookSecret);
+            if (!decodedKey.AsSpan().SequenceEqual(signingKeys[0])) signingKeys.Add(decodedKey);
+        }
+        catch (FormatException)
+        {
+            // Los secretos no hexadecimales siguen usando exclusivamente UTF-8.
+        }
+
         // La documentación general de Mercado Pago indica minúsculas para IDs
         // alfanuméricos. Orders ha enviado también el ID conservando mayúsculas,
         // por lo que comprobamos ambas canonicalizaciones. En ambos casos la
@@ -199,10 +216,14 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
             if (!string.IsNullOrWhiteSpace(canonicalDataId)) manifest += $"id:{canonicalDataId};";
             if (!string.IsNullOrWhiteSpace(requestId)) manifest += $"request-id:{requestId};";
             manifest += $"ts:{timestamp};";
-            var expected = HMACSHA256.HashData(
-                Encoding.UTF8.GetBytes(options.WebhookSecret),
-                Encoding.UTF8.GetBytes(manifest));
-            return received.Length == expected.Length && CryptographicOperations.FixedTimeEquals(received, expected);
+            var manifestBytes = Encoding.UTF8.GetBytes(manifest);
+            foreach (var signingKey in signingKeys)
+            {
+                var expected = HMACSHA256.HashData(signingKey, manifestBytes);
+                if (received.Length == expected.Length && CryptographicOperations.FixedTimeEquals(received, expected))
+                    return true;
+            }
+            return false;
         }
     }
 

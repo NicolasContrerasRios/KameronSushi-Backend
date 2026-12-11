@@ -79,6 +79,28 @@ public sealed class MercadoPagoClientTests
     }
 
     [Fact]
+    public void ValidateWebhookSignature_AcceptsHexDecodedSigningKeyUsedByOrders()
+    {
+        const string secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        const string dataId = "ORDTST01M9TEST";
+        const string requestId = "request-orders-hex-key";
+        const string timestamp = "1797008424";
+        var manifest = $"id:{dataId.ToLowerInvariant()};request-id:{requestId};ts:{timestamp};";
+        var hash = Convert.ToHexString(HMACSHA256.HashData(
+            Convert.FromHexString(secret),
+            Encoding.UTF8.GetBytes(manifest))).ToLowerInvariant();
+        var client = CreateClient(new MercadoPagoOptions
+        {
+            AccessToken = "TEST-token",
+            WebhookSecret = secret,
+            WebhookUrl = "https://example.test/api/webhooks/mercadopago",
+            PublicBaseUrl = "https://backend.example.test"
+        });
+
+        Assert.True(client.ValidateWebhookSignature($"ts={timestamp},v1={hash}", requestId, dataId));
+    }
+
+    [Fact]
     public async Task CreateOrder_UsesOrdersApiAndKeepsTokenInAuthorizationHeader()
     {
         var handler = new RecordingHandler("""
