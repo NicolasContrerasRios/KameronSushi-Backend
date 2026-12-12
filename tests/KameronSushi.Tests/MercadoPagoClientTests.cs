@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using KameronSushi.Application.Payments;
 using KameronSushi.Infrastructure.Configuration;
 using KameronSushi.Infrastructure.Payments;
@@ -132,7 +133,10 @@ public sealed class MercadoPagoClientTests
         Assert.Contains("\"type\":\"online\"", handler.Body!);
         Assert.Contains("\"processing_mode\":\"manual\"", handler.Body!);
         Assert.Contains("\"total_amount\":\"15990\"", handler.Body!);
-        Assert.Contains("\"description\":\"Pedido #18\"", handler.Body!);
+        using var payload = JsonDocument.Parse(handler.Body!);
+        Assert.Equal("APP ANDROID · Pedido #18", payload.RootElement.GetProperty("description").GetString());
+        Assert.Equal("APP ANDROID · Pedido #18",
+            payload.RootElement.GetProperty("items")[0].GetProperty("title").GetString());
         Assert.Contains("\"statement_descriptor\":\"KAMERON SUSHI\"", handler.Body!);
         Assert.Contains("\"email\":\"comprador@example.com\"", handler.Body!);
         Assert.Contains("\"first_name\":\"Nicolas\"", handler.Body!);
@@ -157,6 +161,9 @@ public sealed class MercadoPagoClientTests
 
         Assert.Contains($"demo_{operationId:N}", handler.Body!);
         Assert.Contains("demo=true", handler.Body!);
+        using var payload = JsonDocument.Parse(handler.Body!);
+        Assert.Equal("Demostración", payload.RootElement.GetProperty("description").GetString());
+        Assert.DoesNotContain("APP ANDROID", payload.RootElement.GetProperty("description").GetString());
     }
 
     [Fact]

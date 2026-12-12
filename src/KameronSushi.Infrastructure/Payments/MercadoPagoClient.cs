@@ -34,6 +34,9 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
         var returnBase = $"{options.PublicBaseUrl.TrimEnd('/')}/api/payments/mercadopago/return";
         var compactOperationId = request.OperationId.ToString("N");
         var externalReference = request.IsDemo ? $"demo_{compactOperationId}" : compactOperationId;
+        var paymentDescription = request.IsDemo
+            ? request.Description
+            : $"APP ANDROID · {request.Description}";
         // ASP.NET Core's bool model binder accepts true/false, not 1/0. The
         // return controller later translates this back to demo=1 for Android.
         var returnSuffix = request.IsDemo ? $"?operation_id={operationId}&demo=true" : $"?operation_id={operationId}";
@@ -44,13 +47,13 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
             ["processing_mode"] = "manual",
             ["total_amount"] = amount,
             ["external_reference"] = externalReference,
-            ["description"] = request.Description,
+            ["description"] = paymentDescription,
             ["items"] = new[]
             {
                 new
                 {
-                    title = request.Description,
-                    description = request.Description,
+                    title = paymentDescription,
+                    description = paymentDescription,
                     unit_price = amount,
                     quantity = 1
                 }
