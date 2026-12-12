@@ -5,7 +5,6 @@ using KameronSushi.Infrastructure.Persistence;
 using KameronSushi.Infrastructure.Images;
 using KameronSushi.Infrastructure.Notifications;
 using KameronSushi.Infrastructure.Payments;
-using KameronSushi.Infrastructure.WhatsApp;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -18,8 +17,6 @@ public static class DependencyInjection
     public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
         services.Configure<DatabaseOptions>(configuration.GetSection(DatabaseOptions.SectionName));
-        services.Configure<WhatsAppOptions>(configuration.GetSection(WhatsAppOptions.SectionName));
-        services.Configure<TwilioOptions>(configuration.GetSection(TwilioOptions.SectionName));
         services.Configure<AuthOptions>(configuration.GetSection(AuthOptions.SectionName));
         services.Configure<GoogleAuthOptions>(configuration.GetSection(GoogleAuthOptions.SectionName));
         services.Configure<CloudinaryOptions>(configuration.GetSection(CloudinaryOptions.SectionName));
@@ -36,8 +33,8 @@ public static class DependencyInjection
             return NpgsqlDataSource.Create(builder.ConnectionString);
         });
 
-        services.AddScoped<IWhatsAppStore, PostgresWhatsAppStore>();
         services.AddScoped<IPosStore, PostgresPosStore>();
+        services.AddScoped<IOrderingStore, PostgresOrderingStore>();
         services.AddScoped<IAdminStore, PostgresAdminStore>();
         services.AddScoped<IArchiveStore, PostgresArchiveStore>();
         services.AddScoped<IAuthStore, PostgresAuthStore>();
@@ -51,18 +48,6 @@ public static class DependencyInjection
         {
             client.BaseAddress = new Uri("https://api.mercadopago.com/");
             client.Timeout = TimeSpan.FromSeconds(20);
-        });
-        services.AddSingleton<IWebhookSignatureValidator, MetaWebhookSignatureValidator>();
-        services.AddSingleton<TwilioWebhookSignatureValidator>();
-        services.AddScoped<TwilioTwiMlMessageSender>();
-        services.AddHttpClient<MetaWhatsAppMessageSender>();
-        services.AddHttpClient<TwilioWhatsAppMessageSender>();
-        services.AddScoped<IWhatsAppMessageSender>(provider =>
-        {
-            var settings = provider.GetRequiredService<IOptions<WhatsAppOptions>>().Value;
-            return settings.Provider.Equals("Twilio", StringComparison.OrdinalIgnoreCase)
-                ? provider.GetRequiredService<TwilioWhatsAppMessageSender>()
-                : provider.GetRequiredService<MetaWhatsAppMessageSender>();
         });
         return services;
     }

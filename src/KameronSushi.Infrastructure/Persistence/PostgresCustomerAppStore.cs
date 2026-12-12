@@ -345,27 +345,9 @@ public sealed class PostgresCustomerAppStore(
                     reader.IsDBNull(5)?null:reader.GetInt32(5),reader.IsDBNull(6)?null:reader.GetInt32(6),profile is not null && profile.Points>=cost));
             }
         }
-        bool isOpen;
-        int? estimatedWaitMin = null;
-        int? estimatedWaitMax = null;
-        await using (var shift = connection.CreateCommand())
-        {
-            shift.CommandText = """
-                SELECT espera_minima_minutos, espera_maxima_minutos
-                  FROM turnos
-                 WHERE estado='abierto'
-                 ORDER BY abierto_en DESC
-                 LIMIT 1;
-                """;
-            await using var reader = await shift.ExecuteReaderAsync(cancellationToken);
-            isOpen = await reader.ReadAsync(cancellationToken);
-            if (isOpen)
-            {
-                estimatedWaitMin = reader.IsDBNull(0) ? null : reader.GetInt32(0);
-                estimatedWaitMax = reader.IsDBNull(1) ? null : reader.GetInt32(1);
-            }
-        }
-        return new CustomerHome(isOpen, profile, promotions, rewards, estimatedWaitMin, estimatedWaitMax);
+        var reception = (await PostgresOrderingStore.ReadAsync(connection, null, cancellationToken)).Result.Status;
+        return new CustomerHome(reception.IsOpen, profile, promotions, rewards, reception.EstimatedWaitMinMinutes, reception.EstimatedWaitMaxMinutes);
+
     }
 
     public async Task<IReadOnlyList<CustomerOrderSummary>> GetOrdersAsync(

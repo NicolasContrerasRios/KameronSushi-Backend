@@ -1,4 +1,3 @@
-using KameronSushi.Application.Features.WhatsApp;
 using KameronSushi.Api.Auth;
 using Microsoft.AspNetCore.Authentication;
 using KameronSushi.Infrastructure;
@@ -44,7 +43,6 @@ builder.Services.AddRateLimiter(options =>
 });
 builder.Services.AddHealthChecks()
     .AddCheck<DatabaseHealthCheck>("postgresql");
-builder.Services.AddScoped<WhatsAppConversationService>();
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {

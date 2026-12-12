@@ -10,7 +10,7 @@ namespace KameronSushi.Api.Controllers;
 [ApiController]
 [AllowAnonymous]
 [Route("api/customer")]
-public sealed class CustomerOrderingController(IPosStore store, ICustomerAppStore customerStore) : ControllerBase
+public sealed class CustomerOrderingController(IPosStore store, ICustomerAppStore customerStore, IOrderingStore orderingStore) : ControllerBase
 {
     [HttpGet("catalog")]
     public async Task<ActionResult<IReadOnlyList<CatalogProduct>>> GetCatalog(CancellationToken cancellationToken) =>
@@ -30,11 +30,8 @@ public sealed class CustomerOrderingController(IPosStore store, ICustomerAppStor
     [HttpGet("availability")]
     public async Task<ActionResult<CustomerOrderingAvailability>> GetAvailability(CancellationToken cancellationToken)
     {
-        var shift = await store.GetCurrentShiftAsync(cancellationToken);
-        return Ok(new CustomerOrderingAvailability(
-            shift is not null,
-            shift?.EstimatedWaitMinMinutes,
-            shift?.EstimatedWaitMaxMinutes));
+        var status = (await orderingStore.GetAsync(cancellationToken)).Status;
+        return Ok(new CustomerOrderingAvailability(status.IsOpen, status.EstimatedWaitMinMinutes, status.EstimatedWaitMaxMinutes));
     }
 
     [HttpGet("orders")]

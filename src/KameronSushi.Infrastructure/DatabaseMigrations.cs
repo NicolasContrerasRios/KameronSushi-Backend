@@ -735,6 +735,25 @@ public static class DatabaseMigrations
             await migrationCommand.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        if (!await IsAppliedAsync(connection, transaction, "029_ordering_hours", cancellationToken))
+        {
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                CREATE TABLE configuracion_recepcion (
+                    id SMALLINT PRIMARY KEY CHECK(id=1), horario JSONB NOT NULL,
+                    turno_control BIGINT, pausado BOOLEAN NOT NULL DEFAULT FALSE,
+                    extendido_hasta TIMESTAMPTZ, actualizado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                INSERT INTO configuracion_recepcion(id,horario) VALUES(1,@schedule);
+                INSERT INTO schema_migrations(id) VALUES('029_ordering_hours');
+                """;
+            command.Parameters.AddWithValue("schedule", NpgsqlTypes.NpgsqlDbType.Jsonb,
+                System.Text.Json.JsonSerializer.Serialize(KameronSushi.Application.Ordering.OrderingPolicy.Default,
+                    new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         await transaction.CommitAsync(cancellationToken);
     }
 

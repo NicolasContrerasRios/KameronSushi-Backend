@@ -13,7 +13,7 @@ public sealed class CustomerOrderHistoryTests
     private static (CustomerOrderingController Controller, HistoryStoreProxy Store) Create(bool authenticated = true)
     {
         var store = DispatchProxy.Create<ICustomerAppStore, HistoryStoreProxy>();
-        var controller = new CustomerOrderingController(null!, store) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+        var controller = new CustomerOrderingController(null!, store, null!) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
         if(authenticated) controller.Request.Headers.Authorization = "Bearer sample";
         return (controller, (HistoryStoreProxy)(object)store);
     }

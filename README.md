@@ -42,20 +42,17 @@ Las carpetas vacías contienen `.gitkeep` para conservarlas en Git.
 
 Las dependencias apuntan hacia el núcleo. Application y Domain no deben referenciar Infrastructure ni Api. Los controladores delegarán las operaciones a Application; las implementaciones concretas se registrarán en el contenedor de inyección de dependencias desde la API. Infrastructure puede acceder a Domain mediante la referencia transitiva de Application.
 
-La solución implementa persistencia PostgreSQL, el flujo inicial del bot de WhatsApp, caja, cocina y autenticación de operadores mediante sesiones revocables. Las rutas se autorizan según los roles `administrador`, `caja` y `cocina`.
+La solución implementa persistencia PostgreSQL, caja, cocina, pedidos Android, notificaciones y pagos y autenticación de operadores mediante sesiones revocables. Las rutas se autorizan según los roles `administrador`, `caja` y `cocina`.
 
 ## Configuración local sin filtrar secretos
 
-El host y el nombre de la base están en `appsettings.json` porque no son credenciales. El usuario, la contraseña y las credenciales de Meta se guardan con Secret Manager, fuera del repositorio.
+El host y el nombre de la base están en `appsettings.json` porque no son credenciales. El usuario, la contraseña y las credenciales de las integraciones vigentes se guardan con Secret Manager, fuera del repositorio.
 
 Desde `backend/src/KameronSushi.Api`:
 
 ```powershell
 dotnet user-secrets set "Database:Username" "USUARIO_DE_RENDER"
 dotnet user-secrets set "Database:Password" "CONTRASEÑA_DE_RENDER"
-dotnet user-secrets set "WhatsApp:AccessToken" "TOKEN_DE_ACCESO_DE_META"
-dotnet user-secrets set "WhatsApp:VerifyToken" "UN_TOKEN_LARGO_CREADO_POR_TI"
-dotnet user-secrets set "WhatsApp:AppSecret" "APP_SECRET_DE_META"
 dotnet user-secrets set "Auth:BootstrapKey" "UNA_CLAVE_ALEATORIA_LARGA"
 ```
 
@@ -66,15 +63,6 @@ En Render configura las mismas claves como variables de entorno, reemplazando `:
 ```text
 Database__Username
 Database__Password
-WhatsApp__PhoneNumberId
-WhatsApp__BusinessAccountId
-WhatsApp__AccessToken
-WhatsApp__VerifyToken
-WhatsApp__AppSecret
-WhatsApp__Provider
-Twilio__AccountSid
-Twilio__AuthToken
-Twilio__WhatsAppNumber
 Auth__BootstrapKey
 ```
 
@@ -92,64 +80,14 @@ Los PIN de cuatro dígitos se almacenan con PBKDF2-HMAC-SHA256, una sal aleatori
 
 La URL pública proporcionada se descompuso en `Host`, `Port=5432`, `Name=bd_kameron_sushi` y `SslMode=Require`. Npgsql arma internamente la conexión; la contraseña no aparece en la URL versionada.
 
-## Migración necesaria
+## Integraciones retiradas
 
-Si `KameronSushi.sql` ya fue ejecutado, aplica una vez `database/migrations/001_whatsapp_context.sql`. El script es idempotente y agrega el JSON que conserva el avance temporal de la conversación.
+El bot de WhatsApp (Meta y Twilio) fue retirado: ya no hay webhooks de mensajeria, servicios de conversacion ni dependencia del SDK Twilio. El boton de WhatsApp del escritorio abre un enlace directo y no depende del bot.
 
-Con `psql`, deja que solicite la contraseña para no escribirla en el comando:
-
-```powershell
-psql -W "host=dpg-dak0d9gjo6nc73fi53mg-a.oregon-postgres.render.com port=5432 dbname=bd_kameron_sushi user=TU_USUARIO sslmode=require" -v ON_ERROR_STOP=1 -f database/migrations/001_whatsapp_context.sql
-```
-
-## Configurar Meta WhatsApp Cloud API
-
-El webhook público es `https://TU-DOMINIO/webhooks/whatsapp`.
-
-1. En la configuración de webhooks de la aplicación Meta, usa esa URL y el mismo valor guardado en `WhatsApp:VerifyToken`.
-2. Suscribe el campo `messages` de la cuenta de WhatsApp Business.
-3. El número de prueba ya tiene configurados `WhatsApp:PhoneNumberId` y `WhatsApp:BusinessAccountId` en `appsettings.json`. Guarda el token en `WhatsApp:AccessToken` y el secreto de la aplicación Meta en `WhatsApp:AppSecret`.
-4. Meta firma los POST con `X-Hub-Signature-256`; el backend rechaza solicitudes sin una firma HMAC-SHA256 válida.
-
-La integración saliente usa Graph API `v26.0`, configurable mediante `WhatsApp:ApiVersion`.
-
-## Configurar Twilio Sandbox para WhatsApp
-
-Para usar Twilio en lugar de Meta configura `WhatsApp__Provider=Twilio`. En Render también deben existir:
-
-```text
-Twilio__AccountSid
-Twilio__AuthToken
-Twilio__WhatsAppNumber=whatsapp:+14155238886
-```
-
-Usa el número exacto mostrado por el Sandbox. La configuración directa, sin contingencia, es:
-
-```text
-POST https://kameronsushi-backend.onrender.com/webhooks/twilio/whatsapp
-```
-
-Para que el cliente reciba un aviso incluso cuando Render esté caído, usa la Twilio Function incluida en [`twilio/functions/whatsapp-emergency-proxy.protected.js`](twilio/functions/whatsapp-emergency-proxy.protected.js). Después de desplegarla, configura su URL como **When a message comes in**. La Function reenvía el mensaje al backend con una firma nueva y responde con el aviso de emergencia si el backend falla. Las instrucciones están en [`twilio/README.md`](twilio/README.md).
-
-Opcionalmente, configura los estados de entrega en:
-
-```text
-POST https://kameronsushi-backend.onrender.com/webhooks/twilio/whatsapp/status
-```
-
-El backend valida `X-Twilio-Signature` con `Twilio__AuthToken`; no admite webhooks sin firma válida. Los botones y listas se convierten en opciones numeradas para que el Sandbox pueda ejecutar el flujo completo mediante mensajes de texto. Las respuestas a mensajes entrantes se devuelven como TwiML en la misma solicitud, evitando la exigencia de `ContentSid` de las cuentas de prueba nuevas. La API REST de Twilio queda disponible para avisos iniciados por el sistema cuando la cuenta permita texto libre. Meta continúa disponible usando `WhatsApp__Provider=Meta`.
+Las tablas y migraciones historicas se conservan para mantener respaldos y compatibilidad con datos existentes. No se eliminan registros de PostgreSQL. Las variables antiguas de WhatsApp/Twilio ya no son leidas por el backend y pueden retirarse del entorno de despliegue.
 
 ## Flujo disponible
 
-- Webhook GET de verificación y POST de eventos.
-- Validación de firma y deduplicación por `id_mensaje_proveedor`.
-- Registro de mensajes entrantes, salientes y estados enviado/entregado/leído/fallido.
-- Retiro o delivery; para delivery se pide `calle, número, comuna`.
-- Categorías y productos desde PostgreSQL, con paginación por los límites de las listas de WhatsApp.
-- Opciones, envolturas, recargos, salsa y cantidad para rolls configurables.
-- Carrito persistido como pedido borrador y confirmación de pago en efectivo.
-- El bot solo inicia o continúa ventas mientras existe un turno de caja abierto; cuando el local está cerrado informa al cliente antes de mostrar el catálogo. Al confirmar, el pedido queda asociado al turno abierto dentro de la misma transacción.
-- Comandos de recuperación: `menú`, `pedido` y `finalizar`.
 - API de caja para cargar el catálogo desde PostgreSQL y crear pedidos locales con sus detalles y pagos.
 - API de cocina para consultar pedidos activos y marcarlos como listos.
 - Ciclo operativo controlado `en_preparacion → listo`; todo pedido aceptado entra directamente a preparación.
@@ -158,9 +96,19 @@ El backend valida `X-Twilio-Signature` con `Twilio__AuthToken`; no admite webhoo
 - Consulta de fidelización por teléfono y canje de puntos desde la caja.
 - Turnos reales de caja: apertura, consulta, reanudación y cierre; los pedidos locales quedan asociados al turno abierto.
 
-El pago con tarjeta responde que todavía no está disponible hasta integrar Mercado Pago. La tarifa y cobertura de delivery todavía necesitan una regla comercial; antes de producción se debe configurar ese cálculo. Quitar líneas o cambiar cantidades y los avisos automáticos desde cocina también quedan para la siguiente etapa.
+Los pedidos Android y de caja comparten validacion de catalogo, numeracion por turno y calculo de envio por zona. Mercado Pago dispone de su propia integracion y webhook firmado, independientes del bot retirado.
 
 ## Ejecutar
+
+### Horarios de recepción de pedidos
+
+Administración > Horarios y pedidos permite configurar apertura y cierre por día, días sin atención y minutos de corte anticipado. La zona es `America/Santiago`; un cierre menor que la apertura corresponde a la madrugada siguiente. El corte se valida en el backend dentro de la creación transaccional del pedido Android y no necesita mantener encendido el escritorio ni ejecutar un temporizador de cierre.
+
+La migración `029_ordering_hours` crea `configuracion_recepcion`. Inicialmente el horario automático está desactivado y los días sin habilitar: configura los horarios reales y activa el control para aplicar el bloqueo. Un turno abierto sigue siendo necesario; un turno de la jornada anterior no habilita la recepción de la nueva jornada. El arqueo, las ventas manuales de caja y la preparación de pedidos aceptados conservan su funcionamiento.
+
+`GET/PUT /api/admin/ordering` y `POST /api/admin/ordering/control` requieren administrador. El control admite `pause`, `resume` y `extend` (1–120 minutos, máximo dos horas después del cierre). Las excepciones pertenecen al turno actual; reanudar respeta el corte. `GET /api/pos/ordering-status` permite a caja consultar el estado.
+
+Los reintentos idempotentes y la aprobación de pagos Mercado Pago de pedidos ya registrados se procesan aunque el horario haya terminado. El corte rechaza operaciones nuevas, sin rechazar por horario un pago ya iniciado. Los respaldos y turnos históricos no se modifican.
 
 Desde la carpeta `backend`, con el SDK .NET 10.0.201 o una banda posterior de .NET 10:
 
@@ -237,17 +185,17 @@ Al iniciar, el backend registra y aplica sus migraciones pendientes en la tabla 
 
 El cliente puede enviar los métodos `efectivo`, `tarjeta` o `edenred`. El backend valida productos, variantes, pagos y canjes contra PostgreSQL y nunca acepta el precio ni el coste en puntos enviados por la caja. Al confirmar un pedido con canjes, bloquea la cuenta de fidelización dentro de la transacción, vuelve a validar el saldo, descuenta los puntos, registra el movimiento y reduce el stock de canje. Los ejemplos completos están en `src/KameronSushi.Api/KameronSushi.Api.http`.
 
-La creación de un pedido local exige un turno abierto y guarda su identificador en `pedidos.id_turno`. La apertura y el cierre guardan el usuario autenticado. Administración requiere `administrador`; caja requiere `caja` o `administrador`; cocina requiere `cocina` o `administrador`. El webhook de Meta y `/health` permanecen públicos por diseño.
+La creación de un pedido local exige un turno abierto y guarda su identificador en `pedidos.id_turno`. La apertura y el cierre guardan el usuario autenticado. Administración requiere `administrador`; caja requiere `caja` o `administrador`; cocina requiere `cocina` o `administrador`. `/health` permanece público por diseño.
 
-La migración `007_kitchen_print_queue` agrega el estado de impresión a `pedidos`. Un trigger en PostgreSQL encola todos los pedidos nuevos que entren en estado `confirmado` o `en_preparacion`, sin depender de que provengan de caja, WhatsApp o delivery. La reserva usa bloqueo `FOR UPDATE SKIP LOCKED`, un token único y un arrendamiento temporal para que varios computadores de cocina no impriman simultáneamente la misma comanda. En la aplicación de escritorio se activa desde **Administración > Impresora > Imprimir comandas de cocina automáticamente**.
+La migración `007_kitchen_print_queue` agrega el estado de impresión a `pedidos`. Un trigger en PostgreSQL encola todos los pedidos nuevos que entren en estado `confirmado` o `en_preparacion`, sin depender de que provengan de caja o Android. La reserva usa bloqueo `FOR UPDATE SKIP LOCKED`, un token único y un arrendamiento temporal para que varios computadores de cocina no impriman simultáneamente la misma comanda. En la aplicación de escritorio se activa desde **Administración > Impresora > Imprimir comandas de cocina automáticamente**.
 
-Las migraciones `009_order_lifecycle` y `010_direct_kitchen_preparation` crean el historial y aplican las transiciones válidas también en PostgreSQL. Caja y WhatsApp ingresan los pedidos aceptados directamente como `en_preparacion`; Cocina únicamente los marca `listo`. Los estados `listo` y `cancelado` son terminales. Al cancelar un pedido con canjes se restauran los puntos y el stock dentro de la misma transacción.
+Las migraciones `009_order_lifecycle` y `010_direct_kitchen_preparation` crean el historial y aplican las transiciones válidas también en PostgreSQL. Caja y Android ingresan los pedidos aceptados directamente como `en_preparacion`; Cocina únicamente los marca `listo`. Los estados `listo` y `cancelado` son terminales. Al cancelar un pedido con canjes se restauran los puntos y el stock dentro de la misma transacción.
 
 ## Respaldo mensual local
 
 Las migraciones `012_monthly_archives` y `013_archive_retention_policy` habilitan la generación de respaldos mensuales. Los períodos se cortan con la zona horaria `America/Santiago`. PostgreSQL conserva permanentemente la información; el respaldo local es una segunda copia y no ejecuta políticas automáticas de eliminación.
 
-La aplicación descarga el JSON mensual, comprueba el SHA-256 enviado por la API y lo guarda comprimido. El archivo versión 2 contiene turnos, caja, pedidos, detalles, pagos, historial de estados, delivery, configuración de rolls, checkouts, eventos de pago y todos los campos operativos de WhatsApp. Usuarios, clientes, catálogo, saldos y movimientos de fidelización permanecen en PostgreSQL.
+La aplicación descarga el JSON mensual, comprueba el SHA-256 enviado por la API y lo guarda comprimido. El archivo versión 2 contiene turnos, caja, pedidos, detalles, pagos, historial de estados, delivery, configuración de rolls, checkouts, eventos de pago y los campos historicos de WhatsApp (compatibilidad con respaldos anteriores). Usuarios, clientes, catálogo, saldos y movimientos de fidelización permanecen en PostgreSQL.
 
 El endpoint histórico de confirmación únicamente registra que el hash fue validado. Nunca borra pedidos, turnos, mensajes, pagos ni sesiones. Cualquier política futura de retención deberá implementarse como una operación administrativa separada y explícita.
 
@@ -269,9 +217,6 @@ Configura al menos estas variables en **Environment** antes de probar el servici
 ```text
 Database__Username
 Database__Password
-WhatsApp__AccessToken
-WhatsApp__VerifyToken
-WhatsApp__AppSecret
 ```
 
 Para cargar fotografías de productos desde Administración agrega también:
@@ -286,6 +231,5 @@ El secreto de Cloudinary solo se configura en Render. La aplicación de escritor
 
 El módulo **Administración > Publicidad** usa las mismas credenciales de Cloudinary sin secretos adicionales. Los paneles guardan solo título, descripción, orden, duración, estado y URL en PostgreSQL; las imágenes se transforman a 1920 x 1080 y se almacenan bajo `kameron-sushi/advertising/{panelId}`. La migración `019_advertising_panels` crea `paneles_publicidad`. Una imagen puede pesar hasta 10 MB antes de la optimización.
 
-Para Twilio reemplaza las tres credenciales de Meta por `WhatsApp__Provider=Twilio`, `Twilio__AccountSid`, `Twilio__AuthToken` y `Twilio__WhatsAppNumber`.
 
-Render termina HTTPS en su proxy y reenvía el protocolo original mediante cabeceras `X-Forwarded-*`, que la API procesa antes de atender el webhook.
+Render termina HTTPS en su proxy y reenvía el protocolo original mediante cabeceras `X-Forwarded-*`, que la API procesa antes de atender las solicitudes.

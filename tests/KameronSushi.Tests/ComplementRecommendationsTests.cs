@@ -14,7 +14,7 @@ public sealed class ComplementRecommendationsTests
     {
         var store = DispatchProxy.Create<IPosStore, ComplementStoreProxy>();
         var proxy = (ComplementStoreProxy)(object)store;
-        var controller = new CustomerOrderingController(store, null!);
+        var controller = new CustomerOrderingController(store, null!, null!);
         var response = await controller.GetComplements([1, 1], [2, 2, 3], CancellationToken.None);
         var result = Assert.IsAssignableFrom<IReadOnlyList<ComplementRecommendation>>(Assert.IsType<OkObjectResult>(response.Result).Value);
         Assert.Equal(new long[] { 1 }, proxy.ProductIds);
@@ -29,7 +29,7 @@ public sealed class ComplementRecommendationsTests
     public async Task RejectsInvalidOrOversizedSelections(int value)
     {
         var store = DispatchProxy.Create<IPosStore, ComplementStoreProxy>();
-        var controller = new CustomerOrderingController(store, null!);
+        var controller = new CustomerOrderingController(store, null!, null!);
         var candidates = value == 61 ? Enumerable.Range(1, 61).Select(id => (long)id).ToArray() : new long[] { value };
         var response = await controller.GetComplements([1], candidates, CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(response.Result);

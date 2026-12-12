@@ -394,6 +394,7 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
 
         var shiftId = await GetOpenShiftIdAsync(connection, transaction, cancellationToken)
             ?? throw new ArgumentException("LOCAL_CLOSED: El local está cerrado y no está recibiendo pedidos en este momento.");
+        await PostgresOrderingStore.EnsureAcceptingAsync(connection, transaction, shiftId, cancellationToken);
 
         var validatedItems = new List<ValidatedItem>();
         foreach (var item in items)
