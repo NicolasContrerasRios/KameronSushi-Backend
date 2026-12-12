@@ -64,6 +64,25 @@ public sealed record LocalDeliveryDetails(string Address, string Phone, string? 
 
 public sealed record CancelOrder(string Reason);
 
+public sealed record RefundOrder(Guid RequestId, decimal? Amount, string Reason);
+
+public sealed record MercadoPagoRefundPreparation(
+    Guid RequestId,
+    long PaymentId,
+    string ProviderOrderId,
+    decimal Amount,
+    bool IsTotal);
+
+public sealed record PaymentRefund(
+    Guid RequestId,
+    long PaymentId,
+    decimal Amount,
+    string Reason,
+    string Status,
+    string? ProviderRefundId,
+    DateTimeOffset RequestedAt,
+    DateTimeOffset? CompletedAt);
+
 public sealed record OrderStateChange(
     long ChangeId,
     string? PreviousStatus,
@@ -171,7 +190,9 @@ public sealed record PosOrderPayment(
     string Status,
     decimal Amount,
     DateTimeOffset CreatedAt,
-    DateTimeOffset? PaidAt);
+    DateTimeOffset? PaidAt,
+    string Provider,
+    decimal RefundedAmount);
 
 public sealed record KitchenOrderSummary(
     long OrderId,

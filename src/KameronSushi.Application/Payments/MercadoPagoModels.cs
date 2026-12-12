@@ -28,6 +28,13 @@ public sealed record MercadoPagoPayment(
     string? StatusDetail,
     DateTimeOffset? ApprovedAt);
 
+public sealed record MercadoPagoRefund(
+    string OrderId,
+    string RefundId,
+    string TransactionId,
+    decimal Amount,
+    string Status);
+
 public sealed record MercadoPagoCheckout(
     Guid OperationId,
     long OrderId,

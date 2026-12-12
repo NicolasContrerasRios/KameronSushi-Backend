@@ -1391,10 +1391,14 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
         await using (var command = connection.CreateCommand())
         {
             command.CommandText = """
-                SELECT id_pago, metodo, estado, monto, creado_en, pagado_en
-                  FROM pagos
-                 WHERE id_pedido = @order_id
-                 ORDER BY creado_en, id_pago;
+                SELECT p.id_pago, p.metodo, p.estado, p.monto, p.creado_en, p.pagado_en,
+                       p.proveedor,
+                       COALESCE(SUM(r.monto) FILTER (WHERE r.estado='procesado'), 0)
+                  FROM pagos p
+                  LEFT JOIN reembolsos_pago r ON r.id_pago=p.id_pago
+                 WHERE p.id_pedido = @order_id
+                 GROUP BY p.id_pago
+                 ORDER BY p.creado_en, p.id_pago;
                 """;
             command.Parameters.AddWithValue("order_id", orderId);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -1403,7 +1407,8 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
                 payments.Add(new PosOrderPayment(
                     reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetDecimal(3),
                     reader.GetFieldValue<DateTimeOffset>(4),
-                    reader.IsDBNull(5) ? null : reader.GetFieldValue<DateTimeOffset>(5)));
+                    reader.IsDBNull(5) ? null : reader.GetFieldValue<DateTimeOffset>(5),
+                    reader.GetString(6), reader.GetDecimal(7)));
             }
         }
 
@@ -1461,6 +1466,15 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
         if (status is "listo" or "en_reparto" or "entregado" or "cancelado")
             throw new InvalidOperationException($"Un pedido en estado '{status}' no se puede cancelar.");
 
+        await using (var paidOnline = connection.CreateCommand())
+        {
+            paidOnline.Transaction = transaction;
+            paidOnline.CommandText = "SELECT EXISTS(SELECT 1 FROM pagos WHERE id_pedido=@id AND proveedor='mercadopago' AND estado='aprobado');";
+            paidOnline.Parameters.AddWithValue("id", orderId);
+            if (Convert.ToBoolean(await paidOnline.ExecuteScalarAsync(cancellationToken)))
+                throw new InvalidOperationException("Este pedido ya fue pagado en Mercado Pago. Reembolsa el pago antes de cancelar el pedido.");
+        }
+
         await SetAuditContextAsync(connection, transaction, userId, "caja", normalizedReason, cancellationToken);
         await using (var update = connection.CreateCommand())
         {
@@ -1517,6 +1531,183 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
 
         await transaction.CommitAsync(cancellationToken);
         return true;
+    }
+
+    public async Task<MercadoPagoRefundPreparation?> PrepareMercadoPagoRefundAsync(
+        long orderId, RefundOrder request, long userId, CancellationToken cancellationToken)
+    {
+        if (request.RequestId == Guid.Empty) throw new ArgumentException("La identificación de la solicitud es obligatoria.");
+        if (string.IsNullOrWhiteSpace(request.Reason)) throw new ArgumentException("El motivo del reembolso es obligatorio.");
+        var reason = request.Reason.Trim();
+        if (reason.Length > 500) throw new ArgumentException("El motivo no puede superar 500 caracteres.");
+        if (request.Amount is <= 0 || request.Amount is not null && decimal.Truncate(request.Amount.Value) != request.Amount.Value)
+            throw new ArgumentException("El monto debe ser un número entero positivo.");
+
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+        long paymentId;
+        decimal paidAmount;
+        string providerOrderId;
+        string paymentStatus;
+        await using (var paymentCommand = connection.CreateCommand())
+        {
+            paymentCommand.Transaction = transaction;
+            paymentCommand.CommandText = """
+                SELECT id_pago,monto,id_pago_proveedor,estado
+                  FROM pagos
+                 WHERE id_pedido=@order_id AND proveedor='mercadopago'
+                 ORDER BY id_pago DESC LIMIT 1 FOR UPDATE;
+                """;
+            paymentCommand.Parameters.AddWithValue("order_id", orderId);
+            await using var reader = await paymentCommand.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken)) return null;
+            paymentId = reader.GetInt64(0);
+            paidAmount = reader.GetDecimal(1);
+            providerOrderId = reader.IsDBNull(2) ? string.Empty : reader.GetString(2);
+            paymentStatus = reader.GetString(3);
+        }
+        if (string.IsNullOrWhiteSpace(providerOrderId))
+            throw new InvalidOperationException("El pago no tiene la orden de Mercado Pago necesaria para reembolsar.");
+        if (paymentStatus != "aprobado")
+            throw new InvalidOperationException($"El pago está '{paymentStatus}' y no se puede reembolsar.");
+
+        await using (var existingCommand = connection.CreateCommand())
+        {
+            existingCommand.Transaction = transaction;
+            existingCommand.CommandText = "SELECT id_pago,monto FROM reembolsos_pago WHERE id_solicitud=@request_id;";
+            existingCommand.Parameters.AddWithValue("request_id", request.RequestId);
+            await using var reader = await existingCommand.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                if (reader.GetInt64(0) != paymentId)
+                    throw new InvalidOperationException("La identificación de reembolso ya se usó para otro pago.");
+                var existingAmount = reader.GetDecimal(1);
+                await transaction.CommitAsync(cancellationToken);
+                return new MercadoPagoRefundPreparation(request.RequestId, paymentId, providerOrderId,
+                    existingAmount, existingAmount == paidAmount);
+            }
+        }
+
+        decimal refunded;
+        await using (var totalCommand = connection.CreateCommand())
+        {
+            totalCommand.Transaction = transaction;
+            totalCommand.CommandText = "SELECT COALESCE(SUM(monto),0) FROM reembolsos_pago WHERE id_pago=@payment AND estado='procesado';";
+            totalCommand.Parameters.AddWithValue("payment", paymentId);
+            refunded = Convert.ToDecimal(await totalCommand.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
+        }
+        var remaining = paidAmount - refunded;
+        if (remaining <= 0) throw new InvalidOperationException("El pago ya fue reembolsado completamente.");
+
+        await using (var pendingCommand = connection.CreateCommand())
+        {
+            pendingCommand.Transaction = transaction;
+            pendingCommand.CommandText = "SELECT EXISTS(SELECT 1 FROM reembolsos_pago WHERE id_pago=@payment AND estado='solicitado');";
+            pendingCommand.Parameters.AddWithValue("payment", paymentId);
+            if (Convert.ToBoolean(await pendingCommand.ExecuteScalarAsync(cancellationToken)))
+                throw new InvalidOperationException("Ya existe un reembolso en proceso para este pago.");
+        }
+
+        var amount = request.Amount ?? remaining;
+        if (amount > remaining)
+            throw new ArgumentException($"El máximo reembolsable es {remaining.ToString("C0", CultureInfo.GetCultureInfo("es-CL"))}.");
+        await using (var insert = connection.CreateCommand())
+        {
+            insert.Transaction = transaction;
+            insert.CommandText = """
+                INSERT INTO reembolsos_pago(id_solicitud,id_pago,monto,motivo,id_usuario)
+                VALUES(@request_id,@payment,@amount,@reason,@user_id);
+                """;
+            insert.Parameters.AddWithValue("request_id", request.RequestId);
+            insert.Parameters.AddWithValue("payment", paymentId);
+            insert.Parameters.AddWithValue("amount", amount);
+            insert.Parameters.AddWithValue("reason", reason);
+            insert.Parameters.AddWithValue("user_id", userId);
+            await insert.ExecuteNonQueryAsync(cancellationToken);
+        }
+        await transaction.CommitAsync(cancellationToken);
+        return new MercadoPagoRefundPreparation(
+            request.RequestId, paymentId, providerOrderId, amount, refunded == 0 && amount == paidAmount);
+    }
+
+    public async Task<PaymentRefund> CompleteMercadoPagoRefundAsync(
+        Guid requestId, MercadoPagoRefund refund, CancellationToken cancellationToken)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+        long paymentId;
+        decimal requestedAmount;
+        await using (var command = connection.CreateCommand())
+        {
+            command.Transaction = transaction;
+            command.CommandText = "SELECT id_pago,monto FROM reembolsos_pago WHERE id_solicitud=@id FOR UPDATE;";
+            command.Parameters.AddWithValue("id", requestId);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken)) throw new InvalidOperationException("No existe la solicitud de reembolso.");
+            paymentId = reader.GetInt64(0);
+            requestedAmount = reader.GetDecimal(1);
+        }
+        if (refund.Amount != requestedAmount)
+            throw new InvalidOperationException("Mercado Pago devolvió un monto distinto al solicitado; se requiere revisión manual.");
+
+        await using (var update = connection.CreateCommand())
+        {
+            update.Transaction = transaction;
+            update.CommandText = """
+                UPDATE reembolsos_pago
+                   SET estado='procesado',id_reembolso_proveedor=@refund_id,
+                       id_transaccion_proveedor=@transaction_id,estado_proveedor=@provider_status,
+                       ultimo_error=NULL,completado_en=NOW(),actualizado_en=NOW()
+                 WHERE id_solicitud=@id;
+                UPDATE pagos p
+                   SET estado=CASE WHEN totals.refunded >= p.monto THEN 'reembolsado' ELSE 'aprobado' END,
+                       estado_proveedor=CASE WHEN totals.refunded >= p.monto THEN 'refunded' ELSE 'partially_refunded' END,
+                       detalle_estado=CASE WHEN totals.refunded >= p.monto THEN 'Reembolso total' ELSE 'Reembolso parcial' END,
+                       actualizado_en=NOW()
+                  FROM (SELECT id_pago,SUM(monto) FILTER(WHERE estado='procesado') AS refunded
+                          FROM reembolsos_pago WHERE id_pago=@payment GROUP BY id_pago) totals
+                 WHERE p.id_pago=totals.id_pago;
+                """;
+            update.Parameters.AddWithValue("id", requestId);
+            update.Parameters.AddWithValue("payment", paymentId);
+            update.Parameters.AddWithValue("refund_id", refund.RefundId);
+            update.Parameters.AddWithValue("transaction_id", refund.TransactionId);
+            update.Parameters.AddWithValue("provider_status", refund.Status);
+            await update.ExecuteNonQueryAsync(cancellationToken);
+        }
+        PaymentRefund result;
+        await using (var read = connection.CreateCommand())
+        {
+            read.Transaction = transaction;
+            read.CommandText = """
+                SELECT id_solicitud,id_pago,monto,motivo,estado,id_reembolso_proveedor,solicitado_en,completado_en
+                  FROM reembolsos_pago WHERE id_solicitud=@id;
+                """;
+            read.Parameters.AddWithValue("id", requestId);
+            await using var reader = await read.ExecuteReaderAsync(cancellationToken);
+            await reader.ReadAsync(cancellationToken);
+            result = new PaymentRefund(
+                reader.GetGuid(0), reader.GetInt64(1), reader.GetDecimal(2), reader.GetString(3),
+                reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetString(5),
+                reader.GetFieldValue<DateTimeOffset>(6), reader.GetFieldValue<DateTimeOffset>(7));
+        }
+        await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    public async Task MarkMercadoPagoRefundFailedAsync(
+        Guid requestId, string error, CancellationToken cancellationToken)
+    {
+        var safeError = string.IsNullOrWhiteSpace(error) ? "Error no especificado" : error.Trim();
+        if (safeError.Length > 2000) safeError = safeError[..2000];
+        await using var command = dataSource.CreateCommand("""
+            UPDATE reembolsos_pago
+               SET ultimo_error=@error,actualizado_en=NOW()
+             WHERE id_solicitud=@id AND estado='solicitado';
+            """);
+        command.Parameters.AddWithValue("id", requestId);
+        command.Parameters.AddWithValue("error", safeError);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<KitchenOrderSummary>> GetKitchenOrdersAsync(CancellationToken cancellationToken)
@@ -2079,15 +2270,19 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
         {
             totalsCommand.Transaction = transaction;
             totalsCommand.CommandText = """
-                WITH por_pedido AS (
-                    SELECT o.id_pedido, COALESCE(o.total, 0) AS total,
-                           COALESCE(SUM(p.monto) FILTER (WHERE p.estado = 'aprobado'), 0) AS pagado,
-                           COALESCE(SUM(p.monto) FILTER (WHERE p.estado = 'aprobado' AND p.metodo = 'efectivo'), 0) AS efectivo,
-                           COALESCE(SUM(p.monto) FILTER (WHERE p.estado = 'aprobado' AND p.metodo = 'tarjeta'), 0) AS tarjeta,
-                           COALESCE(SUM(p.monto) FILTER (WHERE p.estado = 'aprobado' AND p.metodo = 'edenred'), 0) AS edenred,
-                           COALESCE(SUM(p.monto) FILTER (WHERE p.estado = 'aprobado' AND p.metodo NOT IN ('efectivo','tarjeta','edenred')), 0) AS otros
+                WITH reembolsado AS (
+                    SELECT id_pago,COALESCE(SUM(monto),0) AS monto
+                      FROM reembolsos_pago WHERE estado='procesado' GROUP BY id_pago
+                ), por_pedido AS (
+                    SELECT o.id_pedido, GREATEST(COALESCE(o.total, 0)-COALESCE(SUM(r.monto),0),0) AS total,
+                           COALESCE(SUM(GREATEST(p.monto-COALESCE(r.monto,0),0)) FILTER (WHERE p.estado IN ('aprobado','reembolsado')), 0) AS pagado,
+                           COALESCE(SUM(GREATEST(p.monto-COALESCE(r.monto,0),0)) FILTER (WHERE p.estado IN ('aprobado','reembolsado') AND p.metodo = 'efectivo'), 0) AS efectivo,
+                           COALESCE(SUM(GREATEST(p.monto-COALESCE(r.monto,0),0)) FILTER (WHERE p.estado IN ('aprobado','reembolsado') AND p.metodo = 'tarjeta'), 0) AS tarjeta,
+                           COALESCE(SUM(GREATEST(p.monto-COALESCE(r.monto,0),0)) FILTER (WHERE p.estado IN ('aprobado','reembolsado') AND p.metodo = 'edenred'), 0) AS edenred,
+                           COALESCE(SUM(GREATEST(p.monto-COALESCE(r.monto,0),0)) FILTER (WHERE p.estado IN ('aprobado','reembolsado') AND p.metodo NOT IN ('efectivo','tarjeta','edenred')), 0) AS otros
                       FROM pedidos o
                       LEFT JOIN pagos p ON p.id_pedido = o.id_pedido
+                      LEFT JOIN reembolsado r ON r.id_pago=p.id_pago
                      WHERE o.id_turno = @shift_id AND o.estado <> 'cancelado'
                      GROUP BY o.id_pedido, o.total
                 )

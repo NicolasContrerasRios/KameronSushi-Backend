@@ -12,5 +12,11 @@ public interface IMercadoPagoClient
     Task<MercadoPagoPayment> GetOrderAsync(
         string orderId,
         CancellationToken cancellationToken);
+    Task<MercadoPagoRefund> RefundOrderAsync(
+        string orderId,
+        decimal? amount,
+        Guid idempotencyKey,
+        CancellationToken cancellationToken) =>
+        throw new NotSupportedException("El cliente no admite reembolsos.");
     bool ValidateWebhookSignature(string signature, string requestId, string dataId);
 }

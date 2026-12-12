@@ -45,7 +45,7 @@ public sealed class LegalController(IConfiguration configuration) : ControllerBa
     private string PrivacyBody() => $"""
         <p class="eyebrow">Aplicación Android · cl.levelupworks.kameronsushi</p>
         <h1>Política de privacidad de Kameron Sushi</h1>
-        <p class="updated"><strong>Última actualización:</strong> 28 de noviembre de 2026.</p>
+        <p class="updated"><strong>Última actualización:</strong> 12 de diciembre de 2026.</p>
         <p class="lead">Esta política explica qué datos trata la aplicación <strong>Kameron Sushi</strong>, para qué los utiliza, con quién puede compartirlos y cómo puedes ejercer tus derechos.</p>
 
         <h2>1. Responsable y alcance</h2>
@@ -65,8 +65,9 @@ public sealed class LegalController(IConfiguration configuration) : ControllerBa
           <li>Nombre y teléfono de contacto del pedido.</li>
           <li>Para delivery: calle, número, comuna, zona, referencia y nombre de quien recibe.</li>
           <li>Saldo, acumulación y canje de puntos.</li>
+          <li>Identificadores, estado, monto y trazabilidad de pagos y reembolsos procesados mediante Mercado Pago.</li>
         </ul>
-        <p>La aplicación no procesa pagos en línea ni recopila números completos de tarjetas, códigos de seguridad o credenciales bancarias. El medio de pago se selecciona para pagar al recibir o retirar.</p>
+        <p>Cuando eliges pagar en línea, la aplicación te dirige al entorno de Mercado Pago. Kameron Sushi recibe el identificador y estado de la operación, pero no recopila ni almacena números completos de tarjetas, códigos de seguridad ni credenciales bancarias.</p>
 
         <h3>Ubicación</h3>
         <p>Si presionas <strong>Detectar dirección y zona</strong> y otorgas permiso, la aplicación accede a la ubicación aproximada o precisa mientras utilizas esa función. La usa para obtener una dirección, comprobar que corresponde a La Serena y sugerir una zona de delivery. Kameron Sushi no recibe ni almacena las coordenadas de latitud y longitud: el servidor recibe la dirección y zona que revisas y confirmas. Puedes negar el permiso e ingresar la dirección manualmente. La aplicación no solicita ubicación en segundo plano.</p>
@@ -105,8 +106,9 @@ public sealed class LegalController(IConfiguration configuration) : ControllerBa
           <li><strong>Google Play services y servicios de ubicación/geocodificación de Android:</strong> obtención de la ubicación y conversión a una dirección cuando autorizas la función.</li>
           <li><strong>Firebase Cloud Messaging (Google):</strong> identificador de instalación y token necesarios para entregar notificaciones.</li>
           <li><strong>Cloudinary:</strong> alojamiento y entrega de imágenes del catálogo; al descargarlas puede recibir datos técnicos de la solicitud, como la dirección IP.</li>
+          <li><strong>Mercado Pago:</strong> procesamiento de pagos en línea, prevención de fraude y gestión de reembolsos cuando eliges ese medio de pago.</li>
         </ul>
-        <p>Estos proveedores pueden tratar datos en Chile o en otros países donde operan. Aplicamos medidas contractuales y de seguridad apropiadas para las transferencias internacionales que correspondan. Puedes consultar las políticas de <a href="https://policies.google.com/privacy" rel="noopener noreferrer">Google</a>, <a href="https://firebase.google.com/support/privacy" rel="noopener noreferrer">Firebase</a>, <a href="https://render.com/privacy" rel="noopener noreferrer">Render</a> y <a href="https://cloudinary.com/privacy" rel="noopener noreferrer">Cloudinary</a>.</p>
+        <p>Estos proveedores pueden tratar datos en Chile o en otros países donde operan. Aplicamos medidas contractuales y de seguridad apropiadas para las transferencias internacionales que correspondan. Puedes consultar las políticas de <a href="https://policies.google.com/privacy" rel="noopener noreferrer">Google</a>, <a href="https://firebase.google.com/support/privacy" rel="noopener noreferrer">Firebase</a>, <a href="https://render.com/privacy" rel="noopener noreferrer">Render</a>, <a href="https://cloudinary.com/privacy" rel="noopener noreferrer">Cloudinary</a> y <a href="https://www.mercadopago.cl/privacidad" rel="noopener noreferrer">Mercado Pago</a>.</p>
 
         <h2>7. Conservación</h2>
         <ul>

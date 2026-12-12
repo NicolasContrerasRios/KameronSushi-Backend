@@ -231,6 +231,60 @@ public sealed class MercadoPagoClientTests
         Assert.Contains("config.online.success_url", exception.Message);
     }
 
+    [Fact]
+    public async Task RefundOrder_TotalUsesRefundEndpointWithoutBodyAndWithIdempotency()
+    {
+        var handler = new RecordingHandler("""
+            {
+              "id":"ORD01JTEST","status":"refunded",
+              "transactions":{"refunds":[{
+                "id":"REF01JTEST","transaction_id":"PAY01JTEST",
+                "amount":"15990","status":"processed"
+              }]}
+            }
+            """);
+        var client = CreateClient(CreateOptions(), handler);
+        var requestId = Guid.Parse("cdce671b-6fee-46fb-8fdd-1796a0487d15");
+
+        var refund = await client.RefundOrderAsync("ORD01JTEST", null, requestId, CancellationToken.None);
+
+        Assert.Equal(HttpMethod.Post, handler.Request!.Method);
+        Assert.Equal("/v1/orders/ORD01JTEST/refund", handler.Request.RequestUri!.AbsolutePath);
+        Assert.Equal(requestId.ToString("D"), handler.Request.Headers.GetValues("X-Idempotency-Key").Single());
+        Assert.Null(handler.Body);
+        Assert.Equal("REF01JTEST", refund.RefundId);
+        Assert.Equal("PAY01JTEST", refund.TransactionId);
+        Assert.Equal(15990m, refund.Amount);
+    }
+
+    [Fact]
+    public async Task RefundOrder_PartialGetsPaymentTransactionAndSendsIntegerAmount()
+    {
+        var handler = new SequenceHandler(
+            (HttpStatusCode.OK, """
+                {"id":"ORD01JTEST","transactions":{"payments":[{"id":"PAY01JTEST"}]}}
+                """),
+            (HttpStatusCode.Created, """
+                {
+                  "id":"ORD01JTEST","status":"processed","status_detail":"partially_refunded",
+                  "transactions":{"refunds":[{
+                    "id":"REF-PARTIAL","transaction_id":"PAY01JTEST",
+                    "amount":"5000","status":"processed"
+                  }]}
+                }
+                """));
+        var client = CreateClient(CreateOptions(), handler);
+        var requestId = Guid.NewGuid();
+
+        var refund = await client.RefundOrderAsync("ORD01JTEST", 5000, requestId, CancellationToken.None);
+
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(HttpMethod.Get, handler.Requests[0].Method);
+        Assert.Equal(HttpMethod.Post, handler.Requests[1].Method);
+        Assert.Contains("\"transactions\":[{\"id\":\"PAY01JTEST\",\"amount\":\"5000\"}]", handler.Bodies[1]);
+        Assert.Equal(5000m, refund.Amount);
+    }
+
     private static MercadoPagoOptions CreateOptions() => new()
     {
         AccessToken = "TEST-private-token",
@@ -259,6 +313,24 @@ public sealed class MercadoPagoClientTests
             return new HttpResponseMessage(statusCode)
             {
                 Content = new StringContent(response, Encoding.UTF8, "application/json")
+            };
+        }
+    }
+
+    private sealed class SequenceHandler(params (HttpStatusCode Status, string Body)[] responses) : HttpMessageHandler
+    {
+        private int index;
+        public List<HttpRequestMessage> Requests { get; } = [];
+        public List<string> Bodies { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request);
+            Bodies.Add(request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken));
+            var response = responses[index++];
+            return new HttpResponseMessage(response.Status)
+            {
+                Content = new StringContent(response.Body, Encoding.UTF8, "application/json")
             };
         }
     }

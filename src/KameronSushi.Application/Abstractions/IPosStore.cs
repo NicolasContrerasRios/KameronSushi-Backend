@@ -21,6 +21,14 @@ public interface IPosStore
     Task<PosOrderDetails?> GetOrderAsync(long orderId, CancellationToken cancellationToken);
     Task<IReadOnlyList<OrderStateChange>> GetOrderHistoryAsync(long orderId, CancellationToken cancellationToken);
     Task<bool> CancelOrderAsync(long orderId, string reason, long userId, CancellationToken cancellationToken);
+    Task<MercadoPagoRefundPreparation?> PrepareMercadoPagoRefundAsync(
+        long orderId, RefundOrder request, long userId, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("El almacenamiento no admite reembolsos.");
+    Task<PaymentRefund> CompleteMercadoPagoRefundAsync(
+        Guid requestId, MercadoPagoRefund refund, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("El almacenamiento no admite reembolsos.");
+    Task MarkMercadoPagoRefundFailedAsync(
+        Guid requestId, string error, CancellationToken cancellationToken) => Task.CompletedTask;
     Task<IReadOnlyList<KitchenOrderSummary>> GetKitchenOrdersAsync(CancellationToken cancellationToken);
     Task<IReadOnlyList<KitchenPerformanceSummary>> GetKitchenPerformanceAsync(CancellationToken cancellationToken);
     Task<bool> MarkOrderReadyAsync(long orderId, long userId, CancellationToken cancellationToken);

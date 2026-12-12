@@ -155,6 +155,68 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
             approvedAt);
     }
 
+    public async Task<MercadoPagoRefund> RefundOrderAsync(
+        string orderId,
+        decimal? amount,
+        Guid idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        EnsureConfigured();
+        if (string.IsNullOrWhiteSpace(orderId))
+            throw new ArgumentException("El identificador de la orden es obligatorio.", nameof(orderId));
+        if (idempotencyKey == Guid.Empty)
+            throw new ArgumentException("La clave de idempotencia es obligatoria.", nameof(idempotencyKey));
+        if (amount is <= 0 || amount is not null && decimal.Truncate(amount.Value) != amount.Value)
+            throw new ArgumentException("El monto del reembolso debe ser un número entero positivo.", nameof(amount));
+
+        string? paymentTransactionId = null;
+        if (amount is not null)
+        {
+            using var getMessage = new HttpRequestMessage(HttpMethod.Get, $"v1/orders/{Uri.EscapeDataString(orderId)}");
+            getMessage.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.AccessToken);
+            using var getResponse = await httpClient.SendAsync(getMessage, cancellationToken);
+            using var getDocument = await ReadJsonAsync(getResponse, cancellationToken);
+            EnsureSuccess(getResponse, getDocument, "consultar la orden antes del reembolso");
+            paymentTransactionId = FirstPaymentTransactionId(getDocument.RootElement)
+                ?? throw new InvalidOperationException("Mercado Pago no devolvió la transacción de pago que se debe reembolsar.");
+        }
+
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"v1/orders/{Uri.EscapeDataString(orderId)}/refund");
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.AccessToken);
+        message.Headers.Add("X-Idempotency-Key", idempotencyKey.ToString("D"));
+        if (amount is not null)
+        {
+            message.Content = JsonContent.Create(new
+            {
+                transactions = new[]
+                {
+                    new
+                    {
+                        id = paymentTransactionId,
+                        amount = amount.Value.ToString("0", CultureInfo.InvariantCulture)
+                    }
+                }
+            });
+        }
+
+        using var response = await httpClient.SendAsync(message, cancellationToken);
+        using var document = await ReadJsonAsync(response, cancellationToken);
+        EnsureSuccess(response, document, "reembolsar la orden");
+
+        var root = document.RootElement;
+        if (!root.TryGetProperty("transactions", out var transactions) ||
+            !transactions.TryGetProperty("refunds", out var refunds) ||
+            refunds.ValueKind != JsonValueKind.Array || refunds.GetArrayLength() == 0)
+            throw new InvalidOperationException("Mercado Pago confirmó la solicitud, pero no devolvió el detalle del reembolso.");
+        var refund = refunds.EnumerateArray().Last();
+        return new MercadoPagoRefund(
+            RequiredString(root, "id"),
+            RequiredString(refund, "id"),
+            RequiredString(refund, "transaction_id"),
+            RequiredDecimal(refund, "amount"),
+            RequiredString(refund, "status"));
+    }
+
     public bool ValidateWebhookSignature(string signature, string requestId, string dataId)
     {
         if (string.IsNullOrWhiteSpace(options.WebhookSecret) ||
@@ -301,6 +363,21 @@ public sealed class MercadoPagoClient(HttpClient httpClient, IOptions<MercadoPag
         if (value.ValueKind == JsonValueKind.String &&
             decimal.TryParse(value.GetString(), NumberStyles.Number, CultureInfo.InvariantCulture, out var text)) return text;
         throw new InvalidOperationException($"Mercado Pago devolvió '{property}' con un formato inválido.");
+    }
+
+    private static string? FirstPaymentTransactionId(JsonElement root)
+    {
+        if (!root.TryGetProperty("transactions", out var transactions) ||
+            !transactions.TryGetProperty("payments", out var payments) ||
+            payments.ValueKind != JsonValueKind.Array)
+            return null;
+        foreach (var payment in payments.EnumerateArray())
+        {
+            if (!payment.TryGetProperty("id", out var id)) continue;
+            var value = ValueAsString(id);
+            if (!string.IsNullOrWhiteSpace(value)) return value;
+        }
+        return null;
     }
 
     private static string? ValueAsString(JsonElement value) =>

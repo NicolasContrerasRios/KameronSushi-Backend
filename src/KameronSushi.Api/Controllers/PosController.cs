@@ -9,7 +9,10 @@ namespace KameronSushi.Api.Controllers;
 [ApiController]
 [Authorize(Roles = "administrador,caja")]
 [Route("api/pos")]
-public sealed class PosController(IPosStore store, IPushNotificationService notifications) : ControllerBase
+public sealed class PosController(
+    IPosStore store,
+    IPushNotificationService notifications,
+    IMercadoPagoClient? mercadoPago = null) : ControllerBase
 {
     [HttpGet("shifts/current")]
     public async Task<ActionResult<CashShift>> GetCurrentShift(CancellationToken cancellationToken)
@@ -201,6 +204,51 @@ public sealed class PosController(IPosStore store, IPushNotificationService noti
         catch (InvalidOperationException exception)
         {
             return Problem(statusCode: StatusCodes.Status409Conflict, title: "Transición no permitida", detail: exception.Message);
+        }
+    }
+
+    [HttpPost("orders/{orderId:long}/refund")]
+    public async Task<ActionResult<PaymentRefund>> RefundOrder(
+        long orderId, RefundOrder request, CancellationToken cancellationToken)
+    {
+        if (mercadoPago is null)
+            return Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+                title: "Mercado Pago no disponible", detail: "El cliente de pagos no está configurado.");
+        MercadoPagoRefundPreparation? preparation;
+        try
+        {
+            preparation = await store.PrepareMercadoPagoRefundAsync(
+                orderId, request, GetUserId(), cancellationToken);
+            if (preparation is null) return NotFound();
+        }
+        catch (ArgumentException exception)
+        {
+            return Problem(statusCode: StatusCodes.Status400BadRequest,
+                title: "Reembolso inválido", detail: exception.Message);
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Problem(statusCode: StatusCodes.Status409Conflict,
+                title: "Reembolso no permitido", detail: exception.Message);
+        }
+
+        try
+        {
+            var providerRefund = await mercadoPago.RefundOrderAsync(
+                preparation.ProviderOrderId,
+                preparation.IsTotal ? null : preparation.Amount,
+                preparation.RequestId,
+                cancellationToken);
+            return Ok(await store.CompleteMercadoPagoRefundAsync(
+                preparation.RequestId, providerRefund, cancellationToken));
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or TaskCanceledException)
+        {
+            await store.MarkMercadoPagoRefundFailedAsync(
+                preparation.RequestId, exception.Message, CancellationToken.None);
+            return Problem(statusCode: StatusCodes.Status502BadGateway,
+                title: "Mercado Pago no confirmó el reembolso",
+                detail: "La solicitud quedó registrada para revisión. No vuelvas a reembolsar el mismo pago hasta comprobar su estado en Mercado Pago.");
         }
     }
 
