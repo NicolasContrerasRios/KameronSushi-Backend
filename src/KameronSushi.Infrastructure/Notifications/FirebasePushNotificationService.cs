@@ -16,6 +16,13 @@ public sealed class FirebasePushNotificationService(
     ILogger<FirebasePushNotificationService> logger) : IPushNotificationService
 {
     private const string FirebaseAppName = "kameron-sushi-notifications";
+    public Task NotifyPreparationRequestAsync(KameronSushi.Application.Pos.PreparationRequest request,CancellationToken cancellationToken) =>
+        ExecuteSafelyAsync("tiempo_preparacion",async () => {
+            var tokens=await GetTokensAsync(request.CustomerId,cancellationToken);
+            await SendAsync(tokens,request.Status=="rechazada"?"Solicitud no disponible":"Tu tiempo de preparación está listo",
+                request.Status=="rechazada"?"El local no puede atender esta solicitud. Puedes revisar tu carrito.":$"Preparación estimada: {request.MinMinutes} a {request.MaxMinutes} minutos. Abre la aplicación para aceptar y continuar al pago.",
+                "tiempo_preparacion",null,cancellationToken);
+        });
     private readonly FirebaseOptions settings = options.Value;
     private FirebaseMessaging? messaging;
     private bool initializationAttempted;

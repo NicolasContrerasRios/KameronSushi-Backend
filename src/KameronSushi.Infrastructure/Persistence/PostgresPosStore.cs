@@ -9,7 +9,7 @@ using NpgsqlTypes;
 
 namespace KameronSushi.Infrastructure.Persistence;
 
-public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
+public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore, IPreparationRequestStore
 {
     public async Task<CheckoutReservation> ReserveCheckoutAsync(
         Guid clientOrderId, long userId, CancellationToken cancellationToken)
@@ -149,6 +149,7 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
             }
         }
 
+        await LoadBeverageOptionsAsync(connection,products,cancellationToken);
         var configurableIds = products.Where(product => product.RequiresConfiguration).Select(product => product.Id).ToArray();
         if (configurableIds.Length == 0)
         {
@@ -388,6 +389,11 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
             connection, transaction, command.ClientOrderId, cancellationToken);
         if (existingOrder is not null)
         {
+            await using var ownerCheck = new NpgsqlCommand("SELECT id_cliente FROM pedidos WHERE id_pedido=@id",connection,transaction);
+            ownerCheck.Parameters.AddWithValue("id",existingOrder.OrderId);
+            var owner=await ownerCheck.ExecuteScalarAsync(cancellationToken);
+            if(authenticatedCustomerId is null || owner is null || owner is DBNull || Convert.ToInt64(owner)!=authenticatedCustomerId)
+                throw new ArgumentException("La operación no pertenece a esta cuenta.");
             await transaction.CommitAsync(cancellationToken);
             return existingOrder;
         }
@@ -406,6 +412,8 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
         var shippingCost = delivery is null ? 0 : KameronSushi.Shared.DeliveryZones.GetFee(delivery.Zone);
         var total = subtotal + shippingCost;
 
+        var preparation = await LockAcceptedPreparationAsync(connection, transaction, command,
+            authenticatedCustomerId, shiftId, total, cancellationToken);
         var customerId = authenticatedCustomerId ?? await GetOrCreateCustomerAsync(
             connection, transaction, customerName, customerPhone, cancellationToken);
         LoyaltyAccount? loyaltyAccount = null;
@@ -560,6 +568,16 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
             pointsCommand.Parameters.AddWithValue("previous",loyaltyAccount.Points); await pointsCommand.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        await using (var consume = new NpgsqlCommand("""
+            UPDATE solicitudes_preparacion SET estado='convertida',id_pedido=@order,version=version+1 WHERE id_solicitud=@request;
+            UPDATE pedidos SET observaciones=COALESCE(observaciones,'') || @wait WHERE id_pedido=@order;
+            """, connection, transaction))
+        {
+            consume.Parameters.AddWithValue("order",orderId);
+            consume.Parameters.AddWithValue("request",preparation.RequestId);
+            consume.Parameters.AddWithValue("wait",$"\nTiempo de preparación aceptado: {preparation.MinMinutes}-{preparation.MaxMinutes} minutos desde confirmación de compra.");
+            await consume.ExecuteNonQueryAsync(cancellationToken);
+        }
         await transaction.CommitAsync(cancellationToken);
         return new CreatedOrder(orderId, total, 0, 0, createdAt, remainingPoints, orderNumber);
     }
@@ -2362,7 +2380,9 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
                    o.numero_opcion, o.ingredientes, o.id_producto_envoltura_fija,
                    pe.precio_adicional, e.nombre, s.nombre, p.descripcion,
                    p.cantidad_rolls_promocion,p.cantidad_salsas_promocion,
-                   (SELECT c.nombre_categoria FROM categorias c WHERE c.id_categoria=p.id_categoria)
+                   (SELECT c.nombre_categoria FROM categorias c WHERE c.id_categoria=p.id_categoria),
+                   EXISTS(SELECT 1 FROM bebida_opciones b WHERE b.id_producto=p.id_producto),
+                   bo.nombre
               FROM productos p
               LEFT JOIN promociones_admin pa ON pa.id_producto = p.id_producto
               LEFT JOIN opciones_roll o
@@ -2375,6 +2395,7 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
                 ON e.id_envoltura = pe.id_envoltura AND (@historical = TRUE OR e.activa = TRUE)
               LEFT JOIN salsas s
                 ON s.id_salsa = @sauce_id AND (@historical = TRUE OR (s.activa = TRUE AND s.incluida = TRUE))
+              LEFT JOIN bebida_opciones bo ON bo.id_opcion_bebida=@beverage_id AND bo.id_producto=p.id_producto AND (@historical OR bo.disponible)
              WHERE p.id_producto = @product_id
                AND (@historical = TRUE OR (p.activo = TRUE AND p.disponible = TRUE))
                AND (@historical OR NOT EXISTS(SELECT 1 FROM salsas sx WHERE sx.id_producto_extra=p.id_producto AND NOT sx.activa));
@@ -2383,6 +2404,7 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
         command.Parameters.Add("option_id", NpgsqlDbType.Bigint).Value = (object?)item.OptionId ?? DBNull.Value;
         command.Parameters.Add("wrapper_id", NpgsqlDbType.Bigint).Value = (object?)item.ProductWrapperId ?? DBNull.Value;
         command.Parameters.Add("sauce_id", NpgsqlDbType.Bigint).Value = (object?)item.SauceId ?? DBNull.Value;
+        command.Parameters.Add("beverage_id", NpgsqlDbType.Bigint).Value = (object?)item.BeverageOptionId ?? DBNull.Value;
         command.Parameters.AddWithValue("historical", useOfflineSnapshot);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
@@ -2393,8 +2415,15 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
         var name = reader.GetString(0);
         var basePrice = reader.GetDecimal(1);
         var requiresConfiguration = reader.GetBoolean(2);
+        var condimentDetails = KameronSushi.Shared.CondimentRules.Describe(
+            name, reader.IsDBNull(12) ? "" : reader.GetString(12), item.Condiments);
         var promotionRollCount = reader.GetInt32(10);
         var promotionSauceCount = reader.GetInt32(11);
+        var beverageDetails = KameronSushi.Shared.BeverageRules.Describe(reader.GetBoolean(13),item.BeverageOptionId,reader.IsDBNull(14)?null:reader.GetString(14));
+        if(beverageDetails is not null && (requiresConfiguration || promotionRollCount>0))
+            throw new ArgumentException("La selección de bebida no se combina con la configuración de rolls.");
+        if (condimentDetails is not null && (requiresConfiguration || promotionRollCount > 0))
+            throw new ArgumentException("Los aderezos no se combinan con la configuración de roll.");
         if (promotionRollCount > 0)
         {
             if (item.OptionId is not null || item.ProductWrapperId is not null || item.SauceId is not null)
@@ -2419,6 +2448,9 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
                 throw new ArgumentException($"El producto {name} no admite configuración de roll.");
             }
             var description = reader.IsDBNull(9) ? null : reader.GetString(9);
+            if(beverageDetails is not null)description=KameronSushi.Shared.CondimentRules.Append(description,beverageDetails);
+            if (condimentDetails is not null)
+                description = KameronSushi.Shared.CondimentRules.Append(description, condimentDetails);
             var unitPrice = useOfflineSnapshot ? item.UnitPrice!.Value : basePrice;
             return new ValidatedItem(item.ProductId, name, item.Quantity, unitPrice, false,
                 null, null, null, null, null, null, null, description);
@@ -2632,9 +2664,9 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
 
     private static CatalogProduct ToCatalogProduct(ProductBuilder product) =>
         new(product.Id, product.Name, product.Category, product.Description, product.Price,
-            product.OriginalPrice, product.ImageUrl, product.Available, product.PromotionRollCount, product.PromotionSauceCount,
+            product.OriginalPrice, product.ImageUrl, product.Available && (!product.RequiresBeverageOption || product.BeverageOptions.Count>0), product.PromotionRollCount, product.PromotionSauceCount,
             product.PromotionRollCount > 0 ? PromotionRules.GetMaximumSelectionsPerOption(product.PromotionRollCount) : 0,
-            product.Options, product.Wrappers, product.Sauces, product.Selections);
+            product.Options, product.Wrappers, product.Sauces, product.Selections,product.BeverageOptions,product.RequiresBeverageOption);
 
     private static void Add<T>(Dictionary<long, List<T>> values, long key, T item)
     {
@@ -2685,6 +2717,8 @@ public sealed class PostgresPosStore(NpgsqlDataSource dataSource) : IPosStore
         public List<CatalogWrapper> Wrappers { get; } = [];
         public List<CatalogSauce> Sauces { get; } = [];
         public List<CatalogSelection> Selections { get; } = [];
+        public bool RequiresBeverageOption { get; set; }
+        public List<CatalogBeverageOption> BeverageOptions { get; } = [];
     }
 
     private sealed record OptionRow(long Id, long SourceProductId, short Number, string Name, string Ingredients, long? FixedWrapperId);

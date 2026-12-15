@@ -13,6 +13,7 @@ public interface ICustomerAppStore
     Task<CustomerHome> GetHomeAsync(long? customerId, CancellationToken cancellationToken);
     Task<IReadOnlyList<CustomerOrderSummary>> GetOrdersAsync(long customerId, int limit, CancellationToken cancellationToken,
         int offset = 0, bool todayOnly = false, bool activeOnly = false, bool historyOnly = false);
+    Task<CustomerOrderReceipt?> GetOrderReceiptAsync(long customerId, long orderId, CancellationToken cancellationToken);
     Task RegisterNotificationDeviceAsync(long customerId, RegisterNotificationDevice request, CancellationToken cancellationToken);
     Task DeactivateNotificationDeviceAsync(long customerId, string deviceToken, CancellationToken cancellationToken);
 }

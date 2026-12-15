@@ -405,6 +405,46 @@ public sealed class PostgresCustomerAppStore(
         return orders;
     }
 
+    public async Task<CustomerOrderReceipt?> GetOrderReceiptAsync(long customerId, long orderId, CancellationToken cancellationToken)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        CustomerOrderReceipt receipt;
+        await using (var command = connection.CreateCommand())
+        {
+            command.CommandText = """
+                SELECT COALESCE(p.numero_turno,p.id_pedido),p.estado,p.creado_en,p.tipo_entrega,
+                       COALESCE((SELECT STRING_AGG(DISTINCT CASE WHEN proveedor='mercadopago' THEN 'mercadopago' ELSE metodo END,' + ')
+                                   FROM pagos WHERE id_pedido=p.id_pedido),'pendiente'),
+                       p.subtotal,p.costo_envio,p.descuento,p.total
+                  FROM pedidos p
+                 WHERE p.id_pedido=@order AND p.id_cliente=@customer AND p.estado<>'borrador';
+                """;
+            command.Parameters.AddWithValue("order",orderId);
+            command.Parameters.AddWithValue("customer",customerId);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken)) return null;
+            receipt = new(reader.GetInt64(0),reader.GetString(1),reader.GetFieldValue<DateTimeOffset>(2),reader.GetString(3),
+                reader.GetString(4),reader.GetDecimal(5),reader.GetDecimal(6),reader.GetDecimal(7),reader.GetDecimal(8),[]);
+        }
+        var items = new List<CustomerOrderReceiptItem>();
+        await using (var command = connection.CreateCommand())
+        {
+            // Ownership is checked on both queries; a receipt is never read through staff endpoints.
+            command.CommandText = """
+                SELECT d.nombre_producto,d.cantidad,d.precio_unitario,d.subtotal,d.observaciones,d.subtotal_puntos
+                  FROM detalle_pedidos d JOIN pedidos p ON p.id_pedido=d.id_pedido
+                 WHERE p.id_pedido=@order AND p.id_cliente=@customer AND p.estado<>'borrador'
+                 ORDER BY d.id_detalle;
+                """;
+            command.Parameters.AddWithValue("order",orderId);
+            command.Parameters.AddWithValue("customer",customerId);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken)) items.Add(new(reader.GetString(0),reader.GetInt32(1),reader.GetDecimal(2),
+                reader.GetDecimal(3),reader.IsDBNull(4)?null:reader.GetString(4),reader.GetInt32(5)));
+        }
+        return receipt with { Items = items };
+    }
+
     public async Task RegisterNotificationDeviceAsync(
         long customerId, RegisterNotificationDevice request, CancellationToken cancellationToken)
     {

@@ -90,6 +90,11 @@ public sealed class MercadoPagoController(
                 cancellationToken);
             return Created($"/api/customer/payments/mercadopago/{request.ClientOrderId:D}", checkout with { RemainingPoints = created.RemainingPoints });
         }
+        catch (ArgumentException exception) when (exception.Message.StartsWith("WAIT_CONFIRMATION:", StringComparison.Ordinal))
+        {
+            return Problem(statusCode:409,title:"Tiempo de preparación por confirmar",detail:exception.Message["WAIT_CONFIRMATION:".Length..].Trim(),
+                extensions:new Dictionary<string,object?> { ["code"]="WAIT_CONFIRMATION" });
+        }
         catch (ArgumentException exception) when (exception.Message.StartsWith("LOCAL_CLOSED:", StringComparison.Ordinal))
         {
             return Problem(statusCode: 409, title: "Local cerrado", detail: exception.Message["LOCAL_CLOSED:".Length..].Trim());

@@ -10,6 +10,8 @@ public sealed class DesktopUpdatesFilter(
     public static string? GetScope(string method, string path)
     {
         if (method is not ("POST" or "PUT" or "PATCH" or "DELETE")) return null;
+        if (path.StartsWith("/api/customer/preparation-requests", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/api/pos/preparation-requests", StringComparison.OrdinalIgnoreCase)) return "requests";
         if (path.StartsWith("/api/admin/", StringComparison.OrdinalIgnoreCase)) return "admin";
         if (path.StartsWith("/api/pos/shifts/", StringComparison.OrdinalIgnoreCase)) return "shift";
         if (path.StartsWith("/api/pos/orders", StringComparison.OrdinalIgnoreCase) ||

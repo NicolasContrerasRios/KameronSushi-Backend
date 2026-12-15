@@ -58,6 +58,19 @@ public sealed class CustomerOrderingController(IPosStore store, ICustomerAppStor
             offset, scope == "today", scope == "active", scope == "history"));
     }
 
+    [HttpGet("orders/{orderId:long}")]
+    public async Task<ActionResult<CustomerOrderReceipt>> GetOrderReceipt(long orderId, CancellationToken cancellationToken)
+    {
+        var authorization = Request.Headers.Authorization.ToString();
+        var token = authorization.StartsWith("Bearer ",StringComparison.OrdinalIgnoreCase) ? authorization[7..].Trim() : null;
+        if (string.IsNullOrWhiteSpace(token)) return Unauthorized();
+        var customer = await customerStore.GetSessionCustomerAsync(token,cancellationToken);
+        if (customer is null) return Unauthorized();
+        if (orderId <= 0) return BadRequest();
+        var receipt = await customerStore.GetOrderReceiptAsync(customer.CustomerId,orderId,cancellationToken);
+        return receipt is null ? NotFound() : Ok(receipt);
+    }
+
     [EnableRateLimiting("customer-orders")]
     [HttpPost("orders")]
     public async Task<ActionResult<CreatedOrder>> CreateOrder(
@@ -87,6 +100,11 @@ public sealed class CustomerOrderingController(IPosStore store, ICustomerAppStor
 
             var created = await store.CreateCustomerOrderAsync(request, customer.CustomerId, cancellationToken);
             return Created($"/api/customer/orders/{created.OrderId}", created);
+        }
+        catch (ArgumentException exception) when (exception.Message.StartsWith("WAIT_CONFIRMATION:", StringComparison.Ordinal))
+        {
+            return Problem(statusCode:409,title:"Tiempo de preparación por confirmar",detail:exception.Message["WAIT_CONFIRMATION:".Length..].Trim(),
+                extensions:new Dictionary<string,object?> { ["code"]="WAIT_CONFIRMATION" });
         }
         catch (ArgumentException exception) when (exception.Message.StartsWith("LOCAL_CLOSED:", StringComparison.Ordinal))
         {

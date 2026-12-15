@@ -27,3 +27,10 @@ public sealed record CustomerOrderSummary(
     string PaymentMethod,
     DateTimeOffset CreatedAt,
     int? OrderNumber = null);
+
+
+public sealed record CustomerOrderReceipt(long OrderNumber, string Status, DateTimeOffset CreatedAt,
+    string DeliveryType, string Payment, decimal Subtotal, decimal ShippingCost, decimal Discount,
+    decimal Total, IReadOnlyList<CustomerOrderReceiptItem> Items);
+public sealed record CustomerOrderReceiptItem(string Name, int Quantity, decimal UnitPrice,
+    decimal Subtotal, string? Details, int Points);

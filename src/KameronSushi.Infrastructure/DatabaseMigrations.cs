@@ -766,6 +766,24 @@ public static class DatabaseMigrations
             await migrationCommand.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        if (!await IsAppliedAsync(connection, transaction, "031_preparation_requests", cancellationToken))
+        {
+            await using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(
+                "KameronSushi.Infrastructure.Database.031_preparation_requests.sql")
+                ?? throw new InvalidOperationException("No se encontró la migración 031.");
+            using var reader = new StreamReader(stream);
+            await using var migration = new NpgsqlCommand(await reader.ReadToEndAsync(cancellationToken), connection, transaction);
+            await migration.ExecuteNonQueryAsync(cancellationToken);
+        }
+        if (!await IsAppliedAsync(connection, transaction, "032_beverage_options", cancellationToken))
+        {
+            await using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(
+                "KameronSushi.Infrastructure.Database.032_beverage_options.sql")
+                ?? throw new InvalidOperationException("No se encontró la migración 032.");
+            using var reader = new StreamReader(stream);
+            await using var migration = new NpgsqlCommand(await reader.ReadToEndAsync(cancellationToken), connection, transaction);
+            await migration.ExecuteNonQueryAsync(cancellationToken);
+        }
         await transaction.CommitAsync(cancellationToken);
     }
 

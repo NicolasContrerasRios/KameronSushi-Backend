@@ -20,7 +20,11 @@ public sealed record CatalogProduct(
     IReadOnlyList<CatalogRollOption> Options,
     IReadOnlyList<CatalogWrapper> Wrappers,
     IReadOnlyList<CatalogSauce> Sauces,
-    IReadOnlyList<CatalogSelection> Selections);
+    IReadOnlyList<CatalogSelection> Selections,
+    IReadOnlyList<CatalogBeverageOption>? BeverageOptions = null,
+    bool RequiresBeverageOption = false);
+
+public sealed record CatalogBeverageOption(long Id,string Name);
 
 // Se conserva durante la transición para las cajas que aún usan el catálogo anterior.
 public sealed record CatalogSelection(
@@ -101,7 +105,9 @@ public sealed record CreateLocalOrderItem(
     int Quantity = 1,
     decimal? UnitPrice = null,
     IReadOnlyList<CreatePromotionRollSelection>? PromotionRolls = null,
-    IReadOnlyList<CreatePromotionSauceSelection>? PromotionSauces = null);
+    IReadOnlyList<CreatePromotionSauceSelection>? PromotionSauces = null,
+    IReadOnlyList<string>? Condiments = null,
+    long? BeverageOptionId = null);
 
 public sealed record CreatePromotionRollSelection(long OptionId, long ProductWrapperId);
 public sealed record CreatePromotionSauceSelection(long SauceId, int Quantity);
@@ -115,7 +121,8 @@ public sealed record CreateCustomerOrder(
     CustomerOrderContact Customer,
     CustomerDeliveryAddress? Delivery,
     IReadOnlyList<CreateLocalOrderItem> Items,
-    IReadOnlyList<CreateRewardItem>? Rewards = null);
+    IReadOnlyList<CreateRewardItem>? Rewards = null,
+    Guid? PreparationRequestId = null);
 
 public sealed record CustomerOrderContact(string Name, string Phone);
 

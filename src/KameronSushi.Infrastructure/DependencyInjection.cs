@@ -33,9 +33,12 @@ public static class DependencyInjection
             return NpgsqlDataSource.Create(builder.ConnectionString);
         });
 
-        services.AddScoped<IPosStore, PostgresPosStore>();
+        services.AddScoped<PostgresPosStore>();
+        services.AddScoped<IPosStore>(sp => sp.GetRequiredService<PostgresPosStore>());
+        services.AddScoped<IPreparationRequestStore>(sp => sp.GetRequiredService<PostgresPosStore>());
         services.AddScoped<IOrderingStore, PostgresOrderingStore>();
         services.AddScoped<IAdminStore, PostgresAdminStore>();
+        services.AddScoped<IBeverageOptionStore, PostgresAdminStore>();
         services.AddScoped<IArchiveStore, PostgresArchiveStore>();
         services.AddScoped<IAuthStore, PostgresAuthStore>();
         services.AddScoped<ICustomerAppStore, PostgresCustomerAppStore>();

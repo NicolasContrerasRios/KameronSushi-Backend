@@ -134,6 +134,8 @@ Al iniciar, el backend registra y aplica sus migraciones pendientes en la tabla 
 
 ## API inicial de caja y cocina
 
+El detalle de compras de un cliente está disponible en `GET /api/customer/orders/{orderId}` con su token de sesión. El identificador es `orderId` del historial, no el número visible por turno. Solo devuelve pedidos de esa cuenta e incluye productos, cantidades, selecciones guardadas, importes, canjes, envío y descuento. Un pedido no perteneciente responde404.
+
 | Método | Ruta | Función |
 | --- | --- | --- |
 | `GET` | `/api/pos/catalog` | Devuelve productos activos y, para los rolls, listas separadas de ingredientes, envolturas y salsas. Las opciones con envoltura fija incluyen su identificador. |
