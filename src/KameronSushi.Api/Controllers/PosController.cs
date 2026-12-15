@@ -139,6 +139,13 @@ public sealed class PosController(
         }
     }
 
+    [HttpPost("orders/{orderId:long}/collect")]
+    public async Task<ActionResult<CreatedOrder>> CollectOrder(long orderId, CollectLocalOrder request, CancellationToken ct)
+    {
+        try { return Ok(await store.CollectLocalOrderAsync(orderId, request, GetUserId(), ct)); }
+        catch (ArgumentException ex) { return Problem(statusCode:409,title:"No se pudo cobrar el pedido",detail:ex.Message); }
+    }
+
     [HttpGet("orders")]
     public async Task<ActionResult<IReadOnlyList<PosOrderSummary>>> GetOrders(
         [FromQuery] string? status,

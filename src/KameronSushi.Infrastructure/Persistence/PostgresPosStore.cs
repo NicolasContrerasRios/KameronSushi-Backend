@@ -1005,6 +1005,8 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
             .Select(group => new CreateRewardItem(group.Key, group.Sum(item => item.Quantity)))
             .ToList();
         var payments = command.Payments ?? [];
+        if (command.PayLater && (payments.Count != 0 || command.IsOfflineSale || command.ClientOrderId is null))
+            throw new ArgumentException("Para dejar por pagar debes quitar los pagos ingresados y tener conexión y número reservado.");
         if (purchaseItems.Count == 0 && rewardItems.Count == 0) throw new ArgumentException("El pedido debe contener al menos un producto.");
         if (purchaseItems.Count > 100) throw new ArgumentException("El pedido no puede contener más de 100 líneas.");
         if (rewardItems.Count > 20) throw new ArgumentException("El pedido no puede contener más de 20 líneas de canje.");
@@ -1040,7 +1042,8 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
             if (delivery.Name is not null && (string.IsNullOrWhiteSpace(delivery.Name) || delivery.Name.Trim().Length > 150))
                 throw new ArgumentException("Ingresa un nombre de cliente de entre 1 y 150 caracteres.");
         }
-        var contactPhone = NormalizeOptionalContactPhone(delivery?.Phone ?? command.ContactPhone);
+        var contactPhone = OrderContactRules.NormalizePhone(delivery?.Phone ?? command.ContactPhone,
+            allowShortReference: delivery is null);
         var contactName = OrderContactRules.NormalizeName(delivery?.Name ?? command.ContactName);
         if (deliveryType == "delivery" && contactPhone is null)
             throw new ArgumentException("Ingresa un teléfono válido para el delivery.");
@@ -1066,6 +1069,12 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
                 connection, transaction, clientOrderId, cancellationToken);
             if (existingOrder is not null)
             {
+                if(existingOrder.PaymentPending!=command.PayLater)
+                    throw new ArgumentException("El pedido ya está guardado con otro estado de pago. Ábrelo desde Pedidos para continuar.");
+                await using var existingState=new NpgsqlCommand("SELECT estado FROM pedidos WHERE id_pedido=@id",connection,transaction);
+                existingState.Parameters.AddWithValue("id",existingOrder.OrderId);
+                if((string?)await existingState.ExecuteScalarAsync(cancellationToken)=="cancelado")
+                    throw new ArgumentException("El pedido ya fue cancelado. Inicia uno nuevo.");
                 await transaction.CommitAsync(cancellationToken);
                 return existingOrder;
             }
@@ -1106,13 +1115,15 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
             .Select(payment => new NormalizedPayment(NormalizePaymentMethod(payment.Method), payment.Amount))
             .ToList();
         var paid = normalizedPayments.Sum(payment => payment.Amount);
-        if (total > 0 && normalizedPayments.Count == 0) throw new ArgumentException("El pedido debe contener al menos un pago.");
-        if (paid < total) throw new ArgumentException("El monto pagado es menor que el total del pedido.");
+        if (!command.PayLater && total > 0 && normalizedPayments.Count == 0) throw new ArgumentException("El pedido debe contener al menos un pago.");
+        if (!command.PayLater && paid < total) throw new ArgumentException("El monto pagado es menor que el total del pedido.");
         var cashPaid = normalizedPayments.Where(payment => payment.Method == "efectivo").Sum(payment => payment.Amount);
         if (paid - total > cashPaid)
         {
             throw new ArgumentException("Los pagos electrónicos no pueden generar vuelto.");
         }
+
+        if (command.PayLater && total <= 0) throw new ArgumentException("El pedido no tiene un importe por pagar.");
 
         long orderId;
         int orderNumber;
@@ -1123,13 +1134,14 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
             orderCommand.CommandText = """
                 INSERT INTO pedidos
                     (id_cliente, id_turno, estado, subtotal, descuento, tipo_entrega, canal_origen,
-                     costo_envio, id_operacion_cliente, telefono_contacto, nombre_contacto, es_prueba)
+                     costo_envio, id_operacion_cliente, telefono_contacto, nombre_contacto, pago_pendiente, es_prueba)
                 VALUES
                     (@customer_id, @shift_id, 'en_preparacion', @subtotal, 0, @delivery_type, 'local',
-                     @shipping_cost, @client_order_id, @contact_phone, @contact_name,
+                     @shipping_cost, @client_order_id, @contact_phone, @contact_name, @pay_later,
                      (SELECT es_prueba FROM turnos WHERE id_turno = @shift_id))
                 RETURNING id_pedido, numero_turno, creado_en;
                 """;
+            orderCommand.Parameters.AddWithValue("pay_later", command.PayLater);
             orderCommand.Parameters.AddWithValue("subtotal", subtotal);
             orderCommand.Parameters.AddWithValue("shipping_cost", shippingCost);
             orderCommand.Parameters.AddWithValue("shift_id", shiftId);
@@ -1286,7 +1298,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
         }
 
         await transaction.CommitAsync(cancellationToken);
-        return new CreatedOrder(orderId, total, paid, Math.Max(paid - total, 0), createdAt, remainingPoints, orderNumber);
+        return new CreatedOrder(orderId, total, paid, Math.Max(paid - total, 0), createdAt, remainingPoints, orderNumber, command.PayLater);
     }
 
     private static async Task<CreatedOrder?> GetCreatedOrderByClientIdAsync(
@@ -1300,7 +1312,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
         command.CommandText = """
             SELECT p.id_pedido, p.total,
                    COALESCE(SUM(pg.monto) FILTER (WHERE pg.estado = 'aprobado'), 0) AS pagado,
-                   p.creado_en, cf.saldo_puntos, p.numero_turno
+                   p.creado_en, cf.saldo_puntos, p.numero_turno, p.pago_pendiente
               FROM pedidos p
               LEFT JOIN pagos pg ON pg.id_pedido = p.id_pedido
               LEFT JOIN cuentas_fidelizacion cf ON cf.id_cliente = p.id_cliente
@@ -1315,7 +1327,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
         return new CreatedOrder(
             reader.GetInt64(0), total, paid, Math.Max(paid - total, 0),
             reader.GetFieldValue<DateTimeOffset>(3), reader.IsDBNull(4) ? null : reader.GetInt32(4),
-            reader.IsDBNull(5) ? null : reader.GetInt32(5));
+            reader.IsDBNull(5) ? null : reader.GetInt32(5), reader.GetBoolean(6));
     }
 
     public async Task<IReadOnlyList<PosOrderSummary>> GetOrdersAsync(
@@ -1327,7 +1339,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
         await using var command = dataSource.CreateCommand("""
             SELECT p.id_pedido, p.estado, p.tipo_entrega, p.canal_origen, p.total,
                    COALESCE(SUM(d.cantidad), 0)::integer AS cantidad_items,
-                   COALESCE(e.nombre_receptor, p.nombre_contacto, c.nombre), p.creado_en, p.numero_turno
+                   COALESCE(e.nombre_receptor, p.nombre_contacto, c.nombre), p.creado_en, p.numero_turno, p.pago_pendiente
               FROM pedidos p
               LEFT JOIN clientes c ON c.id_cliente = p.id_cliente
               LEFT JOIN entregas_pedido e ON e.id_pedido = p.id_pedido
@@ -1348,7 +1360,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
             orders.Add(new PosOrderSummary(
                 reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
                 reader.GetDecimal(4), reader.GetInt32(5), reader.IsDBNull(6) ? null : reader.GetString(6),
-                reader.GetFieldValue<DateTimeOffset>(7), reader.IsDBNull(8) ? null : reader.GetInt32(8)));
+                reader.GetFieldValue<DateTimeOffset>(7), reader.IsDBNull(8) ? null : reader.GetInt32(8), reader.GetBoolean(9)));
         }
         return orders;
     }
@@ -1357,6 +1369,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         PosOrderHeader? header;
+        bool paymentPending;
         await using (var command = connection.CreateCommand())
         {
             command.CommandText = """
@@ -1366,7 +1379,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
                        CASE WHEN e.id_entrega IS NULL THEN NULL ELSE
                            CONCAT_WS(', ', CONCAT_WS(' ', e.calle, e.numero), e.comuna, NULLIF(e.referencia, ''))
                        END,
-                       p.creado_en, p.numero_turno
+                       p.creado_en, p.numero_turno, p.pago_pendiente
                   FROM pedidos p
                   LEFT JOIN clientes c ON c.id_cliente = p.id_cliente
                   LEFT JOIN entregas_pedido e ON e.id_pedido = p.id_pedido
@@ -1375,6 +1388,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
             command.Parameters.AddWithValue("order_id", orderId);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken)) return null;
+            paymentPending = reader.GetBoolean(15);
             header = new PosOrderHeader(
                 reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
                 reader.GetDecimal(4), reader.GetDecimal(5), reader.GetDecimal(6), reader.GetDecimal(7),
@@ -1436,7 +1450,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
             header.Id, header.Status, header.DeliveryType, header.Channel,
             header.Subtotal, header.Discount, header.ShippingCost, header.Total,
             header.Notes, header.CustomerName, header.CustomerPhone, header.ContactPhone, header.DeliveryAddress, header.CreatedAt,
-            items, payments, header.OrderNumber);
+            items, payments, header.OrderNumber, paymentPending);
     }
 
     public async Task<IReadOnlyList<OrderStateChange>> GetOrderHistoryAsync(long orderId, CancellationToken cancellationToken)
@@ -1472,18 +1486,20 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         string? status;
+        bool unpaid;
         long? customerId;
         await using (var lockCommand = connection.CreateCommand())
         {
             lockCommand.Transaction = transaction;
-            lockCommand.CommandText = "SELECT estado,id_cliente FROM pedidos WHERE id_pedido=@id FOR UPDATE;";
+            lockCommand.CommandText = "SELECT estado,id_cliente,pago_pendiente FROM pedidos WHERE id_pedido=@id FOR UPDATE;";
             lockCommand.Parameters.AddWithValue("id", orderId);
             await using var reader = await lockCommand.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken)) return false;
             status = reader.GetString(0);
+            unpaid = reader.GetBoolean(2);
             customerId = reader.IsDBNull(1) ? null : reader.GetInt64(1);
         }
-        if (status is "listo" or "en_reparto" or "entregado" or "cancelado")
+        if (status=="cancelado" || (!unpaid && status is "listo" or "en_reparto" or "entregado"))
             throw new InvalidOperationException($"Un pedido en estado '{status}' no se puede cancelar.");
 
         await using (var paidOnline = connection.CreateCommand())
@@ -1802,7 +1818,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
 
     public async Task<KitchenPrintJob?> ClaimKitchenPrintJobAsync(
         string workerId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool onlyDeferred = false)
     {
         var normalizedWorkerId = NormalizePrintWorkerId(workerId);
         var claimToken = Guid.NewGuid();
@@ -1822,7 +1838,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
                            CONCAT_WS(', ', CONCAT_WS(' ', e.calle, e.numero),
                                NULLIF(e.departamento, ''), e.comuna, NULLIF(e.referencia, ''))
                        END,
-                       p.numero_turno
+                       p.numero_turno, p.pago_pendiente
                   FROM pedidos p
                   LEFT JOIN clientes c ON c.id_cliente = p.id_cliente
                   LEFT JOIN entregas_pedido e ON e.id_pedido = p.id_pedido
@@ -1833,14 +1849,16 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
                          AND h.estado_nuevo = 'en_preparacion'
                   ) cocina ON TRUE
                  WHERE p.pendiente_impresion = TRUE
+                   AND (NOT @only_deferred OR p.pago_pendiente OR p.id_operacion_cobro IS NOT NULL)
                    AND p.impreso_en IS NULL
-                   AND p.estado = 'en_preparacion'
+                   AND (p.estado = 'en_preparacion' OR ((p.pago_pendiente OR p.id_operacion_cobro IS NOT NULL) AND p.estado IN ('listo','en_reparto','entregado')))
                    AND p.impresion_reintentar_en <= NOW()
                    AND (p.impresion_tomada_en IS NULL OR p.impresion_tomada_en < NOW() - INTERVAL '2 minutes')
                  ORDER BY iniciado_en, p.id_pedido
                  LIMIT 1
                  FOR UPDATE OF p SKIP LOCKED;
                 """;
+            command.Parameters.AddWithValue("only_deferred", onlyDeferred);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
             {
@@ -1850,7 +1868,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
                     reader.IsDBNull(4) ? null : reader.GetString(4),
                     reader.IsDBNull(5) ? null : reader.GetString(5),
                     reader.IsDBNull(6) ? null : reader.GetString(6),
-                    reader.IsDBNull(7) ? null : reader.GetInt32(7));
+                    reader.IsDBNull(7) ? null : reader.GetInt32(7), reader.GetBoolean(8));
             }
         }
 
@@ -1901,7 +1919,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
         await transaction.CommitAsync(cancellationToken);
         return new KitchenPrintJob(
             claimToken, header.OrderId, header.DeliveryType, header.Channel, header.CreatedAt,
-            header.CustomerName, header.CustomerPhone, header.DeliveryAddress, items, header.OrderNumber);
+            header.CustomerName, header.CustomerPhone, header.DeliveryAddress, items, header.OrderNumber, header.PaymentPending);
     }
 
     public async Task<bool> CompleteKitchenPrintJobAsync(
@@ -2086,6 +2104,13 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
             return null;
         }
 
+        await using (var unpaid = new NpgsqlCommand("SELECT COUNT(*) FROM pedidos WHERE id_turno=@shift AND pago_pendiente AND estado<>'cancelado'", connection, transaction))
+        {
+            unpaid.Parameters.AddWithValue("shift", shiftId);
+            if (Convert.ToInt64(await unpaid.ExecuteScalarAsync(cancellationToken)) > 0)
+                throw new ArgumentException("Hay pedidos por pagar. Cóbralos o cancélalos antes de cerrar el turno.");
+        }
+
         var report = await BuildShiftReportAsync(connection, transaction, shiftId, cancellationToken)
             ?? throw new InvalidOperationException("No se pudo calcular el arqueo del turno.");
         var difference = request.CountedCash - report.ExpectedCash;
@@ -2156,8 +2181,14 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
             update.Parameters.AddWithValue("id", orderId);
             await update.ExecuteNonQueryAsync(cancellationToken);
         }
-        if (newStatus == "listo")
-        {
+        if (newStatus == "listo") await AwardPaidReadyOrderPointsAsync(connection, transaction, orderId, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return true;
+    }
+
+    private static async Task AwardPaidReadyOrderPointsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long orderId, CancellationToken cancellationToken)
+    {
             await using var points = connection.CreateCommand();
             points.Transaction = transaction;
             points.CommandText = """
@@ -2169,7 +2200,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
                            WHERE activa AND vigente_desde<=NOW() AND (vigente_hasta IS NULL OR vigente_hasta>NOW())
                            ORDER BY vigente_desde DESC,id_regla DESC LIMIT 1
                       ) r ON TRUE
-                     WHERE p.id_pedido=@id AND p.id_cliente IS NOT NULL
+                     WHERE p.id_pedido=@id AND p.id_cliente IS NOT NULL AND NOT p.pago_pendiente AND p.estado IN ('listo','entregado','en_reparto')
                        AND p.total>=GREATEST(r.monto_por_punto,r.compra_minima)
                        AND NOT EXISTS(SELECT 1 FROM movimiento_puntos m WHERE m.id_pedido=p.id_pedido AND m.tipo='acumulacion')
                 ), cuenta AS (
@@ -2195,9 +2226,6 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
                 """;
             points.Parameters.AddWithValue("id", orderId);
             await points.ExecuteNonQueryAsync(cancellationToken);
-        }
-        await transaction.CommitAsync(cancellationToken);
-        return true;
     }
 
     private static async Task SetAuditContextAsync(
@@ -2303,7 +2331,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
                       FROM pedidos o
                       LEFT JOIN pagos p ON p.id_pedido = o.id_pedido
                       LEFT JOIN reembolsado r ON r.id_pago=p.id_pago
-                     WHERE o.id_turno = @shift_id AND o.estado <> 'cancelado'
+                     WHERE o.id_turno = @shift_id AND o.estado <> 'cancelado' AND NOT o.pago_pendiente
                      GROUP BY o.id_pedido, o.total
                 )
                 SELECT COUNT(*)::int,
@@ -2343,7 +2371,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
             ordersCommand.Transaction = transaction;
             ordersCommand.CommandText = """
                 SELECT id_pedido, tipo_entrega, COALESCE(total, 0), creado_en, numero_turno
-                  FROM pedidos WHERE id_turno = @shift_id AND estado <> 'cancelado' ORDER BY creado_en;
+                  FROM pedidos WHERE id_turno = @shift_id AND estado <> 'cancelado' AND NOT pago_pendiente ORDER BY creado_en;
                 """;
             ordersCommand.Parameters.AddWithValue("shift_id", shiftId);
             await using var reader = await ordersCommand.ExecuteReaderAsync(cancellationToken);
@@ -2681,13 +2709,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
     }
 
     private static string? NormalizeOptionalContactPhone(string? phone)
-    {
-        if (string.IsNullOrWhiteSpace(phone)) return null;
-        var digits = new string(phone.Where(char.IsDigit).ToArray());
-        if (digits.Length is < 8 or > 15)
-            throw new ArgumentException("El teléfono de contacto debe contener entre 8 y 15 dígitos.");
-        return digits.Length == 9 && digits.StartsWith('9') ? $"56{digits}" : digits;
-    }
+        => OrderContactRules.NormalizePhone(phone);
 
     private static (string Street, string Number) SplitLocalDeliveryAddress(string address)
     {
@@ -2740,7 +2762,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
     private sealed record ValidatedReward(long RewardProductId, long ProductId, string Name, int PointsCost, int Quantity);
     private sealed record PrintJobHeader(
         long OrderId, string DeliveryType, string Channel, DateTimeOffset CreatedAt,
-        string? CustomerName, string? CustomerPhone, string? DeliveryAddress, int? OrderNumber);
+        string? CustomerName, string? CustomerPhone, string? DeliveryAddress, int? OrderNumber, bool PaymentPending);
     private sealed record PosOrderHeader(
         long Id, string Status, string DeliveryType, string Channel,
         decimal Subtotal, decimal Discount, decimal ShippingCost, decimal Total,

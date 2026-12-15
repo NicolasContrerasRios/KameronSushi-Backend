@@ -63,9 +63,12 @@ public sealed record CreateLocalOrder(
     string? ContactPhone = null,
     string DeliveryType = "retiro",
     LocalDeliveryDetails? Delivery = null,
-    string? ContactName = null);
+    string? ContactName = null,
+    bool PayLater = false);
 
 public sealed record LocalDeliveryDetails(string Address, string Phone, string? Zone = null, string? Name = null);
+
+public sealed record CollectLocalOrder(Guid RequestId, IReadOnlyList<CreateLocalPayment> Payments);
 
 public sealed record CancelOrder(string Reason);
 
@@ -143,7 +146,7 @@ public sealed record CreateRewardItem(long RewardProductId, int Quantity = 1);
 
 public sealed record CreatedOrder(
     long OrderId, decimal Total, decimal Paid, decimal Change,
-    DateTimeOffset CreatedAt, int? RemainingPoints = null, int? OrderNumber = null);
+    DateTimeOffset CreatedAt, int? RemainingPoints = null, int? OrderNumber = null, bool PaymentPending = false);
 
 public sealed record CustomerLoyalty(
     long CustomerId, string Name, string Phone, int Points,
@@ -162,7 +165,7 @@ public sealed record PosOrderSummary(
     int ItemCount,
     string? CustomerName,
     DateTimeOffset CreatedAt,
-    int? OrderNumber = null);
+    int? OrderNumber = null, bool PaymentPending = false);
 
 public sealed record PosOrderDetails(
     long OrderId,
@@ -181,7 +184,7 @@ public sealed record PosOrderDetails(
     DateTimeOffset CreatedAt,
     IReadOnlyList<PosOrderItem> Items,
     IReadOnlyList<PosOrderPayment> Payments,
-    int? OrderNumber = null);
+    int? OrderNumber = null, bool PaymentPending = false);
 
 public sealed record PosOrderItem(
     long DetailId,
@@ -215,7 +218,7 @@ public sealed record KitchenPerformanceSummary(
     int CompletedOrders,
     double? AverageReadyMinutes);
 
-public sealed record ClaimKitchenPrintJob(string WorkerId);
+public sealed record ClaimKitchenPrintJob(string WorkerId, bool OnlyDeferred = false);
 public sealed record CompleteKitchenPrintJob(string WorkerId);
 public sealed record FailKitchenPrintJob(string WorkerId, string Error);
 
@@ -229,7 +232,7 @@ public sealed record KitchenPrintJob(
     string? CustomerPhone,
     string? DeliveryAddress,
     IReadOnlyList<KitchenPrintItem> Items,
-    int? OrderNumber = null);
+    int? OrderNumber = null, bool PaymentPending = false);
 
 public sealed record KitchenPrintItem(int Quantity, string Name, string? Details);
 

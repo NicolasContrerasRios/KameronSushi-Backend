@@ -17,7 +17,7 @@ public sealed class KitchenPrintController(IPosStore store) : ControllerBase
     {
         try
         {
-            var job = await store.ClaimKitchenPrintJobAsync(request.WorkerId, cancellationToken);
+            var job = await store.ClaimKitchenPrintJobAsync(request.WorkerId, cancellationToken, request.OnlyDeferred);
             return job is null ? NoContent() : Ok(job);
         }
         catch (ArgumentException exception)

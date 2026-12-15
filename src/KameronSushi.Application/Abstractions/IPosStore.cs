@@ -16,6 +16,7 @@ public interface IPosStore
     Task ProcessMercadoPagoPaymentAsync(ProcessMercadoPagoPayment payment, CancellationToken cancellationToken);
     Task<CustomerLoyalty?> GetCustomerLoyaltyByPhoneAsync(string phone, CancellationToken cancellationToken);
     Task<CreatedOrder> CreateLocalOrderAsync(CreateLocalOrder command, long userId, CancellationToken cancellationToken);
+    Task<CreatedOrder> CollectLocalOrderAsync(long orderId, CollectLocalOrder request, long userId, CancellationToken cancellationToken) => throw new NotSupportedException();
     Task<IReadOnlyList<PosOrderSummary>> GetOrdersAsync(
         string? status, int limit, long? shiftId, CancellationToken cancellationToken);
     Task<PosOrderDetails?> GetOrderAsync(long orderId, CancellationToken cancellationToken);
@@ -33,7 +34,7 @@ public interface IPosStore
     Task<IReadOnlyList<KitchenPerformanceSummary>> GetKitchenPerformanceAsync(CancellationToken cancellationToken);
     Task<bool> MarkOrderReadyAsync(long orderId, long userId, CancellationToken cancellationToken);
     Task<bool> MarkOrderOutForDeliveryAsync(long orderId, long userId, CancellationToken cancellationToken);
-    Task<KitchenPrintJob?> ClaimKitchenPrintJobAsync(string workerId, CancellationToken cancellationToken);
+    Task<KitchenPrintJob?> ClaimKitchenPrintJobAsync(string workerId, CancellationToken cancellationToken, bool onlyDeferred = false);
     Task<bool> CompleteKitchenPrintJobAsync(Guid claimToken, string workerId, CancellationToken cancellationToken);
     Task<bool> FailKitchenPrintJobAsync(Guid claimToken, string workerId, string error, CancellationToken cancellationToken);
     Task<CashShift?> GetCurrentShiftAsync(CancellationToken cancellationToken);

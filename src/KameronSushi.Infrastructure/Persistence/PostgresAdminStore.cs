@@ -189,8 +189,8 @@ public sealed partial class PostgresAdminStore(NpgsqlDataSource dataSource) : IA
     {
         await using var command=dataSource.CreateCommand("""
             SELECT t.id_turno,t.estado,t.abierto_en,t.cerrado_en,u.nombre,
-                   (SELECT COUNT(*) FROM pedidos p WHERE p.id_turno=t.id_turno AND p.estado<>'cancelado'),
-                   (SELECT COALESCE(SUM(p.total),0) FROM pedidos p WHERE p.id_turno=t.id_turno AND p.estado<>'cancelado'),
+                   (SELECT COUNT(*) FROM pedidos p WHERE p.id_turno=t.id_turno AND p.estado<>'cancelado' AND NOT p.pago_pendiente),
+                   (SELECT COALESCE(SUM(p.total),0) FROM pedidos p WHERE p.id_turno=t.id_turno AND p.estado<>'cancelado' AND NOT p.pago_pendiente),
                    t.diferencia_efectivo,t.es_prueba
               FROM turnos t JOIN usuarios u ON u.id_usuario=t.id_usuario_apertura
              WHERE (@include_test OR NOT t.es_prueba)

@@ -793,6 +793,15 @@ public static class DatabaseMigrations
             await using var migration = new NpgsqlCommand(await reader.ReadToEndAsync(cancellationToken), connection, transaction);
             await migration.ExecuteNonQueryAsync(cancellationToken);
         }
+        if (!await IsAppliedAsync(connection, transaction, "034_deferred_local_payments", cancellationToken))
+        {
+            await using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(
+                "KameronSushi.Infrastructure.Database.034_deferred_local_payments.sql")
+                ?? throw new InvalidOperationException("No se encontró la migración 034.");
+            using var reader = new StreamReader(stream);
+            await using var migration = new NpgsqlCommand(await reader.ReadToEndAsync(cancellationToken), connection, transaction);
+            await migration.ExecuteNonQueryAsync(cancellationToken);
+        }
         await transaction.CommitAsync(cancellationToken);
     }
 
