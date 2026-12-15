@@ -7,7 +7,6 @@ using KameronSushi.Api.Realtime;
 using KameronSushi.Api.Channels;
 
 var builder = WebApplication.CreateBuilder(args);
-builder.Services.AddSingleton<MobilePreviewSessions>();
 builder.Services.Configure<MobileChannelOptions>(builder.Configuration.GetSection("Channels"));
 
 if (int.TryParse(Environment.GetEnvironmentVariable("PORT"), out var renderPort))
