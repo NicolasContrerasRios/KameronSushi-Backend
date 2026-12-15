@@ -7,6 +7,7 @@ using KameronSushi.Api.Realtime;
 using KameronSushi.Api.Channels;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddSingleton<MobilePreviewSessions>();
 builder.Services.Configure<MobileChannelOptions>(builder.Configuration.GetSection("Channels"));
 
 if (int.TryParse(Environment.GetEnvironmentVariable("PORT"), out var renderPort))
@@ -57,8 +58,8 @@ await app.Services.ApplyKameronSushiMigrationsAsync();
 
 app.UseForwardedHeaders();
 app.UseExceptionHandler();
-app.UseMiddleware<AndroidIngressMiddleware>();
 app.UseRateLimiter();
+app.UseMiddleware<AndroidIngressMiddleware>();
 
 if (app.Environment.IsDevelopment())
 {
