@@ -4,8 +4,10 @@ using KameronSushi.Infrastructure;
 using Microsoft.AspNetCore.HttpOverrides;
 using System.Threading.RateLimiting;
 using KameronSushi.Api.Realtime;
+using KameronSushi.Api.Channels;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.Configure<MobileChannelOptions>(builder.Configuration.GetSection("Channels"));
 
 if (int.TryParse(Environment.GetEnvironmentVariable("PORT"), out var renderPort))
 {
@@ -55,6 +57,7 @@ await app.Services.ApplyKameronSushiMigrationsAsync();
 
 app.UseForwardedHeaders();
 app.UseExceptionHandler();
+app.UseMiddleware<AndroidIngressMiddleware>();
 app.UseRateLimiter();
 
 if (app.Environment.IsDevelopment())
