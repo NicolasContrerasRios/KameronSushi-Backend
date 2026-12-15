@@ -62,7 +62,8 @@ public sealed record CreateLocalOrder(
     bool IsOfflineSale = false,
     string? ContactPhone = null,
     string DeliveryType = "retiro",
-    LocalDeliveryDetails? Delivery = null);
+    LocalDeliveryDetails? Delivery = null,
+    string? ContactName = null);
 
 public sealed record LocalDeliveryDetails(string Address, string Phone, string? Zone = null, string? Name = null);
 

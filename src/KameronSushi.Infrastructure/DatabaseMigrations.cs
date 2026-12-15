@@ -784,6 +784,15 @@ public static class DatabaseMigrations
             await using var migration = new NpgsqlCommand(await reader.ReadToEndAsync(cancellationToken), connection, transaction);
             await migration.ExecuteNonQueryAsync(cancellationToken);
         }
+        if (!await IsAppliedAsync(connection, transaction, "033_order_contact_name", cancellationToken))
+        {
+            await using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(
+                "KameronSushi.Infrastructure.Database.033_order_contact_name.sql")
+                ?? throw new InvalidOperationException("No se encontró la migración 033.");
+            using var reader = new StreamReader(stream);
+            await using var migration = new NpgsqlCommand(await reader.ReadToEndAsync(cancellationToken), connection, transaction);
+            await migration.ExecuteNonQueryAsync(cancellationToken);
+        }
         await transaction.CommitAsync(cancellationToken);
     }
 

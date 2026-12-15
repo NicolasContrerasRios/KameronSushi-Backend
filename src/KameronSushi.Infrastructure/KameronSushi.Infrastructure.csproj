@@ -15,6 +15,7 @@
     <EmbeddedResource Include="..\..\database\migrations\030_payment_refunds.sql" LogicalName="KameronSushi.Infrastructure.Database.030_payment_refunds.sql" />
     <EmbeddedResource Include="..\..\database\migrations\031_preparation_requests.sql" LogicalName="KameronSushi.Infrastructure.Database.031_preparation_requests.sql" />
     <EmbeddedResource Include="..\..\database\migrations\032_beverage_options.sql" LogicalName="KameronSushi.Infrastructure.Database.032_beverage_options.sql" />
+    <EmbeddedResource Include="..\..\database\migrations\033_order_contact_name.sql" LogicalName="KameronSushi.Infrastructure.Database.033_order_contact_name.sql" />
   </ItemGroup>
 
   <ItemGroup>

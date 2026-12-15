@@ -1041,6 +1041,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
                 throw new ArgumentException("Ingresa un nombre de cliente de entre 1 y 150 caracteres.");
         }
         var contactPhone = NormalizeOptionalContactPhone(delivery?.Phone ?? command.ContactPhone);
+        var contactName = OrderContactRules.NormalizeName(delivery?.Name ?? command.ContactName);
         if (deliveryType == "delivery" && contactPhone is null)
             throw new ArgumentException("Ingresa un teléfono válido para el delivery.");
         var localDeliveryAddress = delivery is null
@@ -1122,10 +1123,10 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
             orderCommand.CommandText = """
                 INSERT INTO pedidos
                     (id_cliente, id_turno, estado, subtotal, descuento, tipo_entrega, canal_origen,
-                     costo_envio, id_operacion_cliente, telefono_contacto, es_prueba)
+                     costo_envio, id_operacion_cliente, telefono_contacto, nombre_contacto, es_prueba)
                 VALUES
                     (@customer_id, @shift_id, 'en_preparacion', @subtotal, 0, @delivery_type, 'local',
-                     @shipping_cost, @client_order_id, @contact_phone,
+                     @shipping_cost, @client_order_id, @contact_phone, @contact_name,
                      (SELECT es_prueba FROM turnos WHERE id_turno = @shift_id))
                 RETURNING id_pedido, numero_turno, creado_en;
                 """;
@@ -1138,6 +1139,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
                 (object?)command.ClientOrderId ?? DBNull.Value;
             orderCommand.Parameters.Add("contact_phone", NpgsqlDbType.Varchar).Value =
                 (object?)contactPhone ?? DBNull.Value;
+            orderCommand.Parameters.Add("contact_name", NpgsqlDbType.Varchar).Value = (object?)contactName ?? DBNull.Value;
             await using var reader = await orderCommand.ExecuteReaderAsync(cancellationToken);
             await reader.ReadAsync(cancellationToken);
             orderId = reader.GetInt64(0);
@@ -1325,7 +1327,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
         await using var command = dataSource.CreateCommand("""
             SELECT p.id_pedido, p.estado, p.tipo_entrega, p.canal_origen, p.total,
                    COALESCE(SUM(d.cantidad), 0)::integer AS cantidad_items,
-                   COALESCE(e.nombre_receptor, c.nombre), p.creado_en, p.numero_turno
+                   COALESCE(e.nombre_receptor, p.nombre_contacto, c.nombre), p.creado_en, p.numero_turno
               FROM pedidos p
               LEFT JOIN clientes c ON c.id_cliente = p.id_cliente
               LEFT JOIN entregas_pedido e ON e.id_pedido = p.id_pedido
@@ -1360,7 +1362,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
             command.CommandText = """
                 SELECT p.id_pedido, p.estado, p.tipo_entrega, p.canal_origen,
                        p.subtotal, p.descuento, p.costo_envio, p.total, p.observaciones,
-                       COALESCE(e.nombre_receptor, c.nombre), COALESCE(e.telefono_receptor, c.telefono), p.telefono_contacto,
+                       COALESCE(e.nombre_receptor, p.nombre_contacto, c.nombre), COALESCE(e.telefono_receptor, c.telefono), p.telefono_contacto,
                        CASE WHEN e.id_entrega IS NULL THEN NULL ELSE
                            CONCAT_WS(', ', CONCAT_WS(' ', e.calle, e.numero), e.comuna, NULLIF(e.referencia, ''))
                        END,
@@ -1814,7 +1816,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
             command.CommandText = """
                 SELECT p.id_pedido, p.tipo_entrega, p.canal_origen,
                        COALESCE(cocina.iniciado_en, p.creado_en) AS iniciado_en,
-                       COALESCE(e.nombre_receptor, c.nombre),
+                       COALESCE(e.nombre_receptor, p.nombre_contacto, c.nombre),
                        COALESCE(e.telefono_receptor, p.telefono_contacto, c.telefono),
                        CASE WHEN e.id_entrega IS NULL THEN NULL ELSE
                            CONCAT_WS(', ', CONCAT_WS(' ', e.calle, e.numero),
