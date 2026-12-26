@@ -21,7 +21,7 @@ public sealed class FirebasePushNotificationService(
             var tokens=await GetTokensAsync(request.CustomerId,cancellationToken);
             await SendAsync(tokens,request.Status=="rechazada"?"Solicitud no disponible":"Tu tiempo de preparación está listo",
                 request.Status=="rechazada"?"El local no puede atender esta solicitud. Puedes revisar tu carrito.":$"Preparación estimada: {request.MinMinutes} a {request.MaxMinutes} minutos. Abre la aplicación para aceptar y continuar al pago.",
-                "tiempo_preparacion",null,cancellationToken);
+                "tiempo_preparacion",null,cancellationToken, request.RequestId);
         });
     private readonly FirebaseOptions settings = options.Value;
     private FirebaseMessaging? messaging;
@@ -76,7 +76,7 @@ public sealed class FirebasePushNotificationService(
 
     private async Task SendAsync(
         IReadOnlyList<string> tokens, string title, string body, string eventType,
-        long? orderId, CancellationToken cancellationToken)
+        long? orderId, CancellationToken cancellationToken, Guid? requestId = null)
     {
         var client = GetMessaging();
         if (client is null || tokens.Count == 0) return;
@@ -86,6 +86,7 @@ public sealed class FirebasePushNotificationService(
             {
                 var data = new Dictionary<string, string> { ["type"] = eventType };
                 if (orderId is long id) data["orderId"] = id.ToString();
+                if (requestId is Guid request) data["requestId"] = request.ToString();
                 var response = await client.SendEachForMulticastAsync(new MulticastMessage
                 {
                     Fids = batch,
