@@ -80,28 +80,13 @@ public sealed class FirebasePushNotificationService(
     {
         var client = GetMessaging();
         if (client is null || tokens.Count == 0) return;
+        var eventTime = DateTimeOffset.UtcNow;
         foreach (var batch in tokens.Distinct(StringComparer.Ordinal).Chunk(500))
         {
             try
             {
-                var data = new Dictionary<string, string> { ["type"] = eventType };
-                if (orderId is long id) data["orderId"] = id.ToString();
-                if (requestId is Guid request) data["requestId"] = request.ToString();
-                var response = await client.SendEachForMulticastAsync(new MulticastMessage
-                {
-                    Fids = batch,
-                    Notification = new Notification { Title = title, Body = body },
-                    Data = data,
-                    Android = new AndroidConfig
-                    {
-                        Priority = Priority.High,
-                        Notification = new AndroidNotification
-                        {
-                            ChannelId = eventType == "local_abierto" ? "local_updates" : "orders",
-                            Sound = "default"
-                        }
-                    }
-                }, cancellationToken);
+                var response = await client.SendEachForMulticastAsync(
+                    PushNotificationMessageFactory.Create(batch, title, body, eventType, orderId, requestId, eventTime), cancellationToken);
                 var invalidTokens = response.Responses.Select((result, index) => (result, index))
                     .Where(value => !value.result.IsSuccess &&
                         value.result.Exception?.MessagingErrorCode is MessagingErrorCode.Unregistered or MessagingErrorCode.SenderIdMismatch)
