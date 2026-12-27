@@ -412,6 +412,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
         var shippingCost = delivery is null ? 0 : KameronSushi.Shared.DeliveryZones.GetFee(delivery.Zone);
         var total = subtotal + shippingCost;
 
+        var paymentPending = DeferredPaymentRules.IsCustomerPaymentPending(total, isMercadoPago);
         var preparation = await LockAcceptedPreparationAsync(connection, transaction, command,
             authenticatedCustomerId, shiftId, total, cancellationToken);
         var customerId = authenticatedCustomerId ?? await GetOrCreateCustomerAsync(
@@ -436,10 +437,10 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
             orderCommand.CommandText = """
                 INSERT INTO pedidos
                     (id_cliente, id_turno, estado, subtotal, descuento, tipo_entrega,
-                     canal_origen, costo_envio, id_operacion_cliente, observaciones, telefono_contacto, es_prueba)
+                     canal_origen, costo_envio, id_operacion_cliente, observaciones, telefono_contacto, pago_pendiente, es_prueba)
                 VALUES
                     (@customer_id, @shift_id, @initial_status, @subtotal, 0, @delivery_type,
-                     'web', @shipping_cost, @client_order_id, 'Pedido creado desde la aplicación Android', @contact_phone,
+                     'web', @shipping_cost, @client_order_id, 'Pedido creado desde la aplicación Android', @contact_phone, @payment_pending,
                      (SELECT es_prueba FROM turnos WHERE id_turno = @shift_id))
                 RETURNING id_pedido, numero_turno, creado_en;
                 """;
@@ -451,6 +452,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
             orderCommand.Parameters.AddWithValue("delivery_type", deliveryType);
             orderCommand.Parameters.AddWithValue("client_order_id", command.ClientOrderId);
             orderCommand.Parameters.AddWithValue("contact_phone", NormalizeOptionalContactPhone(customerPhone)!);
+            orderCommand.Parameters.AddWithValue("payment_pending", paymentPending);
             await using var reader = await orderCommand.ExecuteReaderAsync(cancellationToken);
             await reader.ReadAsync(cancellationToken);
             orderId = reader.GetInt64(0);
@@ -579,7 +581,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
             await consume.ExecuteNonQueryAsync(cancellationToken);
         }
         await transaction.CommitAsync(cancellationToken);
-        return new CreatedOrder(orderId, total, 0, 0, createdAt, remainingPoints, orderNumber);
+        return new CreatedOrder(orderId, total, 0, 0, createdAt, remainingPoints, orderNumber, paymentPending);
     }
 
     public async Task<MercadoPagoCheckout?> GetMercadoPagoCheckoutAsync(

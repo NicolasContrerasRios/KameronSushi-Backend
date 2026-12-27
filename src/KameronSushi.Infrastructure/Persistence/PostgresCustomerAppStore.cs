@@ -366,10 +366,10 @@ public sealed class PostgresCustomerAppStore(
                            DISTINCT CASE WHEN pago.proveedor='mercadopago' THEN 'mercadopago' ELSE pago.metodo END,
                            ' + ' ORDER BY CASE WHEN pago.proveedor='mercadopago' THEN 'mercadopago' ELSE pago.metodo END)
                          FROM pagos pago
-                        WHERE pago.id_pedido = p.id_pedido
+                        WHERE pago.id_pedido = p.id_pedido AND pago.estado NOT IN ('cancelado','rechazado')
                    ), 'pendiente') AS medio_pago,
                    p.creado_en,
-                   p.numero_turno
+                   p.numero_turno, p.pago_pendiente
               FROM pedidos p
               LEFT JOIN detalle_pedidos d ON d.id_pedido = p.id_pedido
              WHERE p.id_cliente = @customer
@@ -400,7 +400,7 @@ public sealed class PostgresCustomerAppStore(
                 reader.GetInt32(4),
                 reader.GetString(5),
                 reader.GetFieldValue<DateTimeOffset>(6),
-                reader.IsDBNull(7) ? null : reader.GetInt32(7)));
+                reader.IsDBNull(7) ? null : reader.GetInt32(7), reader.GetBoolean(8)));
         }
         return orders;
     }
@@ -414,8 +414,8 @@ public sealed class PostgresCustomerAppStore(
             command.CommandText = """
                 SELECT COALESCE(p.numero_turno,p.id_pedido),p.estado,p.creado_en,p.tipo_entrega,
                        COALESCE((SELECT STRING_AGG(DISTINCT CASE WHEN proveedor='mercadopago' THEN 'mercadopago' ELSE metodo END,' + ')
-                                   FROM pagos WHERE id_pedido=p.id_pedido),'pendiente'),
-                       p.subtotal,p.costo_envio,p.descuento,p.total
+                                   FROM pagos WHERE id_pedido=p.id_pedido AND estado NOT IN ('cancelado','rechazado')),'pendiente'),
+                       p.subtotal,p.costo_envio,p.descuento,p.total,p.pago_pendiente
                   FROM pedidos p
                  WHERE p.id_pedido=@order AND p.id_cliente=@customer AND p.estado<>'borrador';
                 """;
@@ -424,7 +424,7 @@ public sealed class PostgresCustomerAppStore(
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken)) return null;
             receipt = new(reader.GetInt64(0),reader.GetString(1),reader.GetFieldValue<DateTimeOffset>(2),reader.GetString(3),
-                reader.GetString(4),reader.GetDecimal(5),reader.GetDecimal(6),reader.GetDecimal(7),reader.GetDecimal(8),[]);
+                reader.GetString(4),reader.GetDecimal(5),reader.GetDecimal(6),reader.GetDecimal(7),reader.GetDecimal(8),[],reader.GetBoolean(9));
         }
         var items = new List<CustomerOrderReceiptItem>();
         await using (var command = connection.CreateCommand())

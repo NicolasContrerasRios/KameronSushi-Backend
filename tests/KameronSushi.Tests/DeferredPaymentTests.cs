@@ -17,18 +17,31 @@ public sealed class DeferredPaymentTests
     [Theory][InlineData(7500,7000,7000)][InlineData(7500,8000,0)][InlineData(7500,8000,499)][InlineData(0,1000,1000)]
     public void RejectsIncompleteOrInvalidChange(decimal total,decimal paid,decimal cash) =>
         Assert.Throws<ArgumentException>(()=>DeferredPaymentRules.ValidateAmounts(total,paid,cash));
-    [Theory][InlineData("en_preparacion")][InlineData("listo")][InlineData("entregado")]
+    [Theory][InlineData("en_preparacion")][InlineData("listo")][InlineData("en_reparto")][InlineData("entregado")]
     public void PreparationAndDeliveryStatusDoNotPreventCollectingAnUnpaidLocalOrder(string state) =>
         Assert.True(DeferredPaymentRules.ShouldCollect(true,null,Guid.NewGuid(),"local",state));
+    [Theory][InlineData("en_preparacion")][InlineData("listo")][InlineData("en_reparto")][InlineData("entregado")]
+    public void AndroidManualOrdersCanBeCollectedRegardlessOfPreparationState(string state) =>
+        Assert.True(DeferredPaymentRules.ShouldCollect(true,null,Guid.NewGuid(),"web",state));
+    [Theory][InlineData(5000,false,true)][InlineData(5000,true,false)][InlineData(0,false,false)]
+    public void OnlyPositiveManualCustomerOrdersArePayLater(decimal total,bool online,bool expected) =>
+        Assert.Equal(expected,DeferredPaymentRules.IsCustomerPaymentPending(total,online));
     [Fact] public void RetryingSameCollectionIsAReadButAnotherBoxCannotChargeAgain()
     {
         var request=Guid.NewGuid();
         Assert.False(DeferredPaymentRules.ShouldCollect(false,request,request,"local","listo"));
         Assert.Throws<ArgumentException>(()=>DeferredPaymentRules.ShouldCollect(false,request,Guid.NewGuid(),"local","listo"));
+        Assert.False(DeferredPaymentRules.ShouldCollect(false,request,request,"web","entregado",hasApprovedPayment:true));
+        Assert.Throws<ArgumentException>(()=>DeferredPaymentRules.ShouldCollect(false,request,Guid.NewGuid(),"web","entregado",hasApprovedPayment:true));
     }
-    [Theory][InlineData("web","listo")][InlineData("local","cancelado")][InlineData("local","pendiente_pago")]
+    [Theory][InlineData("otro","listo")][InlineData("web","cancelado")][InlineData("web","pendiente_pago")][InlineData("local","cancelado")][InlineData("local","pendiente_pago")]
     public void DoesNotCollectCancelledOrdersOrBypassOnlineCheckout(string channel,string state) =>
         Assert.Throws<ArgumentException>(()=>DeferredPaymentRules.ShouldCollect(true,null,Guid.NewGuid(),channel,state));
+    [Fact] public void OnlineCheckoutsAndPreviouslyApprovedPaymentsCannotBeChargedAsManualPending()
+    {
+        Assert.Throws<ArgumentException>(()=>DeferredPaymentRules.ShouldCollect(true,null,Guid.NewGuid(),"web","listo",hasOnlinePayment:true));
+        Assert.Throws<ArgumentException>(()=>DeferredPaymentRules.ShouldCollect(true,null,Guid.NewGuid(),"web","listo",hasApprovedPayment:true));
+    }
     [Fact] public async Task DeferralCannotIncludePaymentsOrBeQueuedAsAnOfflineSale()
     {
         var store=new PostgresPosStore(null!);

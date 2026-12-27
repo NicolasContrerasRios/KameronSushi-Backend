@@ -26,11 +26,11 @@ public sealed record CustomerOrderSummary(
     int ItemCount,
     string PaymentMethod,
     DateTimeOffset CreatedAt,
-    int? OrderNumber = null);
+    int? OrderNumber = null, bool PaymentPending = false);
 
 
 public sealed record CustomerOrderReceipt(long OrderNumber, string Status, DateTimeOffset CreatedAt,
     string DeliveryType, string Payment, decimal Subtotal, decimal ShippingCost, decimal Discount,
-    decimal Total, IReadOnlyList<CustomerOrderReceiptItem> Items);
+    decimal Total, IReadOnlyList<CustomerOrderReceiptItem> Items, bool PaymentPending = false);
 public sealed record CustomerOrderReceiptItem(string Name, int Quantity, decimal UnitPrice,
     decimal Subtotal, string? Details, int Points);

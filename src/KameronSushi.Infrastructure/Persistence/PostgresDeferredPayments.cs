@@ -27,12 +27,33 @@ public sealed partial class PostgresPosStore
             previous=r.IsDBNull(4)?null:r.GetGuid(4);status=r.GetString(5);channel=r.GetString(6);
             if (r.GetInt64(7)!=shift.ShiftId) throw new ArgumentException("El pedido corresponde a otro turno.");
         }
-        var shouldCollect=DeferredPaymentRules.ShouldCollect(pending,previous,request.RequestId,channel,status);
+        bool hasOnlinePayment, hasApprovedPayment;
+        await using (var check = new NpgsqlCommand("""
+            SELECT EXISTS(SELECT 1 FROM pagos WHERE id_pedido=@id AND proveedor='mercadopago'),
+                   EXISTS(SELECT 1 FROM pagos WHERE id_pedido=@id AND estado IN ('aprobado','reembolsado'));
+            """, db, tx))
+        {
+            check.Parameters.AddWithValue("id",orderId);
+            await using var reader = await check.ExecuteReaderAsync(ct);
+            await reader.ReadAsync(ct);
+            hasOnlinePayment=reader.GetBoolean(0);hasApprovedPayment=reader.GetBoolean(1);
+        }
+        var shouldCollect=DeferredPaymentRules.ShouldCollect(pending,previous,request.RequestId,channel,status,hasOnlinePayment,hasApprovedPayment);
         var paid=payments.Sum(p=>p.Amount);
         if (shouldCollect)
         {
             DeferredPaymentRules.ValidateAmounts(total, paid, payments.Where(p=>p.Method=="efectivo").Sum(p=>p.Amount));
             await SetAuditContextAsync(db,tx,userId,"caja","Cobro de pedido por pagar",ct);
+            // Android's pending manual rows describe the requested method, not money received.
+            // Supersede them so the final receipt contains only the methods actually collected.
+            await using (var supersede = new NpgsqlCommand("""
+                UPDATE pagos SET estado='cancelado',actualizado_en=NOW(),detalle_estado='Reemplazado por cobro en caja'
+                 WHERE id_pedido=@id AND proveedor='manual' AND estado='pendiente';
+                """,db,tx))
+            {
+                supersede.Parameters.AddWithValue("id",orderId);
+                await supersede.ExecuteNonQueryAsync(ct);
+            }
             foreach(var payment in payments)
             {
                 await using var insert=new NpgsqlCommand("""
