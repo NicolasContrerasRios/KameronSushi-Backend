@@ -235,3 +235,7 @@ El módulo Publicidad fue retirado, incluidos sus endpoints, formularios y almac
 
 
 Render termina HTTPS en su proxy y reenvía el protocolo original mediante cabeceras `X-Forwarded-*`, que la API procesa antes de atender las solicitudes.
+
+### Aderezos por producto
+
+Administración puede consultar y guardar `GET/PUT /api/admin/products/{productId}/condiments` (rol administrador). La configuración incluye `enabled` y `options: [{name, available}]`, con hasta 12 aderezos gratis por producto y nombres de 1–40 caracteres. El catálogo devuelve `condimentOptions` con los nombres disponibles; una lista vacía omite el paso. La migración 036 conserva los valores heredados para productos sin configuración explícita y no modifica pedidos históricos.

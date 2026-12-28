@@ -150,6 +150,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
         }
 
         await LoadBeverageOptionsAsync(connection,products,cancellationToken);
+        await LoadProductCondimentsAsync(connection,products,cancellationToken);
         var configurableIds = products.Where(product => product.RequiresConfiguration).Select(product => product.Id).ToArray();
         if (configurableIds.Length == 0)
         {
@@ -2415,7 +2416,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
                    p.cantidad_rolls_promocion,p.cantidad_salsas_promocion,
                    (SELECT c.nombre_categoria FROM categorias c WHERE c.id_categoria=p.id_categoria),
                    EXISTS(SELECT 1 FROM bebida_opciones b WHERE b.id_producto=p.id_producto),
-                   bo.nombre
+                   bo.nombre, ac.habilitada, ac.opciones::text
               FROM productos p
               LEFT JOIN promociones_admin pa ON pa.id_producto = p.id_producto
               LEFT JOIN opciones_roll o
@@ -2429,6 +2430,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
               LEFT JOIN salsas s
                 ON s.id_salsa = @sauce_id AND (@historical = TRUE OR (s.activa = TRUE AND s.incluida = TRUE))
               LEFT JOIN bebida_opciones bo ON bo.id_opcion_bebida=@beverage_id AND bo.id_producto=p.id_producto AND (@historical OR bo.disponible)
+              LEFT JOIN configuracion_aderezos_producto ac ON ac.id_producto=p.id_producto
              WHERE p.id_producto = @product_id
                AND (@historical = TRUE OR (p.activo = TRUE AND p.disponible = TRUE))
                AND (@historical OR NOT EXISTS(SELECT 1 FROM salsas sx WHERE sx.id_producto_extra=p.id_producto AND NOT sx.activa));
@@ -2448,8 +2450,14 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
         var name = reader.GetString(0);
         var basePrice = reader.GetDecimal(1);
         var requiresConfiguration = reader.GetBoolean(2);
+        var configuredCondiments = reader.IsDBNull(15) ? null
+            : KameronSushi.Application.Admin.ProductCondimentRules.Available(reader.GetBoolean(15), reader.GetString(16));
+        if (reader.GetString(12).Equals("Bebidas", StringComparison.OrdinalIgnoreCase)) configuredCondiments = [];
+        // Offline sales retain the choices recorded when sold, even if availability changed afterwards.
+        if (useOfflineSnapshot && item.Condiments is not null)
+            configuredCondiments = item.Condiments.Select(KameronSushi.Shared.CondimentRules.ValidateName).ToArray();
         var condimentDetails = KameronSushi.Shared.CondimentRules.Describe(
-            name, reader.IsDBNull(12) ? "" : reader.GetString(12), item.Condiments);
+            name, reader.IsDBNull(12) ? "" : reader.GetString(12), item.Condiments, configuredCondiments);
         var promotionRollCount = reader.GetInt32(10);
         var promotionSauceCount = reader.GetInt32(11);
         var beverageDetails = KameronSushi.Shared.BeverageRules.Describe(reader.GetBoolean(13),item.BeverageOptionId,reader.IsDBNull(14)?null:reader.GetString(14));
@@ -2699,7 +2707,8 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
         new(product.Id, product.Name, product.Category, product.Description, product.Price,
             product.OriginalPrice, product.ImageUrl, product.Available && (!product.RequiresBeverageOption || product.BeverageOptions.Count>0), product.PromotionRollCount, product.PromotionSauceCount,
             product.PromotionRollCount > 0 ? PromotionRules.GetMaximumSelectionsPerOption(product.PromotionRollCount) : 0,
-            product.Options, product.Wrappers, product.Sauces, product.Selections,product.BeverageOptions,product.RequiresBeverageOption);
+            product.Options, product.Wrappers, product.Sauces, product.Selections,product.BeverageOptions,product.RequiresBeverageOption,
+            product.CondimentOptions ?? KameronSushi.Shared.CondimentRules.EffectiveChoices(product.Name, product.Category));
 
     private static void Add<T>(Dictionary<long, List<T>> values, long key, T item)
     {
@@ -2746,6 +2755,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
         public List<CatalogSelection> Selections { get; } = [];
         public bool RequiresBeverageOption { get; set; }
         public List<CatalogBeverageOption> BeverageOptions { get; } = [];
+        public IReadOnlyList<string>? CondimentOptions { get; set; }
     }
 
     private sealed record OptionRow(long Id, long SourceProductId, short Number, string Name, string Ingredients, long? FixedWrapperId);

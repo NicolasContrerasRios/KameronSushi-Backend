@@ -22,7 +22,8 @@ public sealed record CatalogProduct(
     IReadOnlyList<CatalogSauce> Sauces,
     IReadOnlyList<CatalogSelection> Selections,
     IReadOnlyList<CatalogBeverageOption>? BeverageOptions = null,
-    bool RequiresBeverageOption = false);
+    bool RequiresBeverageOption = false,
+    IReadOnlyList<string>? CondimentOptions = null);
 
 public sealed record CatalogBeverageOption(long Id,string Name);
 

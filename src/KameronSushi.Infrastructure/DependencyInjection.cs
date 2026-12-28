@@ -39,6 +39,7 @@ public static class DependencyInjection
         services.AddScoped<IOrderingStore, PostgresOrderingStore>();
         services.AddScoped<IAdminStore, PostgresAdminStore>();
         services.AddScoped<IBeverageOptionStore, PostgresAdminStore>();
+        services.AddScoped<IProductCondimentStore, PostgresAdminStore>();
         services.AddScoped<IArchiveStore, PostgresArchiveStore>();
         services.AddScoped<IAuthStore, PostgresAuthStore>();
         services.AddScoped<ICustomerAppStore, PostgresCustomerAppStore>();

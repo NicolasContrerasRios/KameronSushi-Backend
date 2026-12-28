@@ -4,7 +4,7 @@ using Npgsql;
 
 namespace KameronSushi.Infrastructure.Persistence;
 
-public sealed partial class PostgresAdminStore(NpgsqlDataSource dataSource) : IAdminStore, IBeverageOptionStore
+public sealed partial class PostgresAdminStore(NpgsqlDataSource dataSource) : IAdminStore, IBeverageOptionStore, IProductCondimentStore
 {
     public async Task<IReadOnlyList<AdminCategory>> GetCategoriesAsync(CancellationToken cancellationToken)
     {
