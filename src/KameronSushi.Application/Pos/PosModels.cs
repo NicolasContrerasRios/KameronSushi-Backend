@@ -111,7 +111,9 @@ public sealed record CreateLocalOrderItem(
     IReadOnlyList<CreatePromotionRollSelection>? PromotionRolls = null,
     IReadOnlyList<CreatePromotionSauceSelection>? PromotionSauces = null,
     IReadOnlyList<string>? Condiments = null,
-    long? BeverageOptionId = null);
+    long? BeverageOptionId = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? Note = null);
 
 public sealed record CreatePromotionRollSelection(long OptionId, long ProductWrapperId);
 public sealed record CreatePromotionSauceSelection(long SauceId, int Quantity);

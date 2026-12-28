@@ -231,7 +231,7 @@ Cloudinary__ApiSecret
 
 El secreto de Cloudinary solo se configura en Render. La aplicación de escritorio envía imágenes JPG, PNG o WebP de hasta 5 MB al endpoint autenticado `POST /api/admin/products/{productId}/image`; el backend las transforma a 1000 x 1000, guarda la URL HTTPS en `productos.imagen_url` y el catálogo la entrega a Android. `DELETE /api/admin/products/{productId}/image` elimina el recurso y limpia la URL. La migración `016_product_images` garantiza que la columna exista.
 
-El módulo **Administración > Publicidad** usa las mismas credenciales de Cloudinary sin secretos adicionales. Los paneles guardan solo título, descripción, orden, duración, estado y URL en PostgreSQL; las imágenes se transforman a 1920 x 1080 y se almacenan bajo `kameron-sushi/advertising/{panelId}`. La migración `019_advertising_panels` crea `paneles_publicidad`. Una imagen puede pesar hasta 10 MB antes de la optimización.
+El módulo Publicidad fue retirado, incluidos sus endpoints, formularios y almacenamiento de imágenes. La migración histórica `019_advertising_panels` se conserva para mantener compatibilidad con bases existentes. Las imágenes de productos siguen utilizando Cloudinary normalmente.
 
 
 Render termina HTTPS en su proxy y reenvía el protocolo original mediante cabeceras `X-Forwarded-*`, que la API procesa antes de atender las solicitudes.

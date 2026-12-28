@@ -32,7 +32,7 @@ public interface IPosStore
         Guid requestId, string error, CancellationToken cancellationToken) => Task.CompletedTask;
     Task<IReadOnlyList<KitchenOrderSummary>> GetKitchenOrdersAsync(CancellationToken cancellationToken);
     Task<IReadOnlyList<KitchenPerformanceSummary>> GetKitchenPerformanceAsync(CancellationToken cancellationToken);
-    Task<bool> MarkOrderReadyAsync(long orderId, long userId, CancellationToken cancellationToken);
+    Task<bool> MarkOrderReadyAsync(long orderId, long userId, CancellationToken cancellationToken, string source = "cocina");
     Task<bool> MarkOrderOutForDeliveryAsync(long orderId, long userId, CancellationToken cancellationToken);
     Task<KitchenPrintJob?> ClaimKitchenPrintJobAsync(string workerId, CancellationToken cancellationToken, bool onlyDeferred = false);
     Task<bool> CompleteKitchenPrintJobAsync(Guid claimToken, string workerId, CancellationToken cancellationToken);

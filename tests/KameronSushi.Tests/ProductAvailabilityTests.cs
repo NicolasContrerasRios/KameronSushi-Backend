@@ -16,7 +16,7 @@ public sealed class ProductAvailabilityTests
     {
         var store = DispatchProxy.Create<IAdminStore, AvailabilityStoreProxy>();
         var proxy = (AvailabilityStoreProxy)(object)store;
-        var controller = new AdminController(store, null!, null!);
+        var controller = new AdminController(store, null!);
         var response = await controller.SetProductAvailability(12, new(available), CancellationToken.None);
         var product = Assert.IsType<AdminProduct>(Assert.IsType<OkObjectResult>(response.Result).Value);
         Assert.Equal(available, product.Available);
@@ -31,7 +31,7 @@ public sealed class ProductAvailabilityTests
     public async Task MissingAvailabilityDoesNotModifyProduct()
     {
         var store = DispatchProxy.Create<IAdminStore, AvailabilityStoreProxy>();
-        var controller = new AdminController(store, null!, null!);
+        var controller = new AdminController(store, null!);
         var response = await controller.SetProductAvailability(12, new(null), CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(response.Result);
         Assert.Equal(0, ((AvailabilityStoreProxy)(object)store).Calls);
@@ -42,7 +42,7 @@ public sealed class ProductAvailabilityTests
     {
         var store = DispatchProxy.Create<IAdminStore, AvailabilityStoreProxy>();
         ((AvailabilityStoreProxy)(object)store).Exists = false;
-        var controller = new AdminController(store, null!, null!);
+        var controller = new AdminController(store, null!);
         var response = await controller.SetProductAvailability(12, new(false), CancellationToken.None);
         Assert.IsType<NotFoundResult>(response.Result);
     }

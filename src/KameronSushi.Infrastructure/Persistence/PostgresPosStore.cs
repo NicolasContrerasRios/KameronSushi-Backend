@@ -2144,8 +2144,8 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
         return await GetShiftReportAsync(shiftId, cancellationToken);
     }
 
-    public Task<bool> MarkOrderReadyAsync(long orderId, long userId, CancellationToken cancellationToken) =>
-        ChangeOrderStateAsync(orderId, "en_preparacion", "listo", userId, "cocina", cancellationToken);
+    public Task<bool> MarkOrderReadyAsync(long orderId, long userId, CancellationToken cancellationToken, string source = "cocina") =>
+        ChangeOrderStateAsync(orderId, "en_preparacion", "listo", userId, source, cancellationToken);
 
     public async Task<bool> MarkOrderOutForDeliveryAsync(long orderId, long userId, CancellationToken cancellationToken)
     {
@@ -2398,6 +2398,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
         bool useOfflineSnapshot,
         CancellationToken cancellationToken)
     {
+        var note = ItemNoteRules.Normalize(item.Note);
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
@@ -2471,7 +2472,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
                 ? item.UnitPrice!.Value
                 : basePrice + promotionValidation.WrapperSurcharge;
             return new ValidatedItem(item.ProductId,name,item.Quantity,unitPrice,false,
-                null,null,null,null,null,null,null,promotionValidation.Details);
+                null,null,null,null,null,null,null,ItemNoteRules.Append(promotionValidation.Details, note));
         }
         if (!requiresConfiguration)
         {
@@ -2485,7 +2486,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
                 description = KameronSushi.Shared.CondimentRules.Append(description, condimentDetails);
             var unitPrice = useOfflineSnapshot ? item.UnitPrice!.Value : basePrice;
             return new ValidatedItem(item.ProductId, name, item.Quantity, unitPrice, false,
-                null, null, null, null, null, null, null, description);
+                null, null, null, null, null, null, null, ItemNoteRules.Append(description, note));
         }
 
         if (reader.IsDBNull(3) || reader.IsDBNull(6) || reader.IsDBNull(7) || reader.IsDBNull(8))
@@ -2510,7 +2511,7 @@ public sealed partial class PostgresPosStore(NpgsqlDataSource dataSource) : IPos
         var details = $"N.º {optionNumber} · {ingredients} · Envoltura: {wrapperName} · Salsa: {sauceName}";
         var configuredPrice = useOfflineSnapshot ? item.UnitPrice!.Value : basePrice + wrapperPrice;
         return new ValidatedItem(item.ProductId, name, item.Quantity, configuredPrice, true,
-            item.OptionId, item.ProductWrapperId, item.SauceId, optionNumber, ingredients, wrapperName, sauceName, details);
+            item.OptionId, item.ProductWrapperId, item.SauceId, optionNumber, ingredients, wrapperName, sauceName, ItemNoteRules.Append(details, note));
     }
 
     private static async Task<PromotionSelectionValidation> ValidatePromotionSelectionsAsync(

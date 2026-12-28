@@ -274,6 +274,21 @@ public sealed class PosController(
         }
     }
 
+    [HttpPatch("orders/{orderId:long}/ready")]
+    public async Task<IActionResult> MarkReady(long orderId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (!await store.MarkOrderReadyAsync(orderId, GetUserId(), cancellationToken, "caja")) return NotFound();
+            await notifications.NotifyOrderReadyAsync(orderId, cancellationToken);
+            return NoContent();
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Problem(statusCode: StatusCodes.Status409Conflict, title: "Transición no permitida", detail: exception.Message);
+        }
+    }
+
     private ObjectResult CashOperationProblem(ArgumentException exception) => Problem(
         statusCode: StatusCodes.Status400BadRequest,
         title: "Operación de caja inválida",
